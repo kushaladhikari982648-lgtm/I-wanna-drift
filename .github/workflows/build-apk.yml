@@ -1,0 +1,88 @@
+name: Build & Publish Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Zig 0.17.1
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install ziglang==0.17.1
+          python3 -m ziglang version
+
+      - name: Run Zig core physics & mesh unit tests
+        run: |
+          python3 -m ziglang test src/core/math.zig
+          python3 -m ziglang test src/core/track.zig
+          python3 -m ziglang test src/core/physics.zig
+          python3 -m ziglang test src/core/mesh.zig
+
+      - name: Verify WASM build
+        run: |
+          ZIG_CMD="python3 -m ziglang" bash scripts/build_wasm.sh
+
+      - name: Ensure Android NDK & Build-Tools are available
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT:-}"
+          ls -la "${ANDROID_HOME}/build-tools" || true
+          ls -la "${ANDROID_HOME}/ndk" || true
+          if [ -z "${ANDROID_NDK_ROOT:-}" ] && [ ! -d "${ANDROID_HOME}/ndk" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+          fi
+
+      - name: Build & sign multi-ABI Native Android APK (arm64-v8a, armeabi-v7a, x86_64)
+        run: |
+          ZIG_CMD="python3 -m ziglang" APK_NAME="I-Wanna-Drift-v1.0.0.apk" bash android/build_apk.sh
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: I-Wanna-Drift-v1.0.0-apk
+          path: dist/I-Wanna-Drift-v1.0.0.apk
+
+      - name: Publish signed APK to GitHub Release (v1.0.0)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          APK="dist/I-Wanna-Drift-v1.0.0.apk"
+          SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
+          SIZE="$(du -h "${APK}" | awk '{print $1}')"
+          NOTES="## I Wanna Drift — v1.0.0 (Native Zig Android APK)
+
+          Ultra-lightweight, low-poly FR-Legends-inspired mobile drift game engineered in **Zig** with realistic 240Hz Pacejka drift physics and native OpenGL ES 2.0 + OpenSL ES rendering for low-end Android phones.
+
+          ### Included Cars (2 Cars Only)
+          - **Kuroda S15 Vipera** (6-speed turbo, 265 HP, cyan/crimson widebody + GT wing)
+          - **Kuroda S13 Kaze** (5-speed lightweight touge coupe, 230 HP, two-tone jade/gunmetal + ducktail)
+
+          ### Features
+          - **Realistic Drift Physics**: 4-wheel weight transfer, Pacejka Magic Formula tires, combined-slip friction ellipse, 60-62 deg drift angle kit with caster self-aligning torque, hydraulic handbrake rear lock, turbo spool & backfire pops
+          - **Full Controls**: Switchable virtual steering wheel or left/right buttons, Gas & Brake pedals, Handbrake (E-BRK) lever, and live **AUTO <-> MANUAL** gear switching with \`+\`/\`-\` shift paddles
+          - **Native ABIs**: \`arm64-v8a\`, \`armeabi-v7a\` (32-bit budget phones), \`x86_64\`
+          - **APK Size**: \`${SIZE}\`
+          - **SHA-256**: \`${SHA256}\`
+          "
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
+            gh release edit "${TAG}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" "${APK}" \
+              --target "${GITHUB_SHA}" \
+              --title "I Wanna Drift v1.0.0 (Android APK)" \
+              --notes "${NOTES}"
+          fi
