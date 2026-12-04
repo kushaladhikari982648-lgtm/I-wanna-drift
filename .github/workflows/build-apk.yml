@@ -56,18 +56,31 @@ jobs:
           name: I-Wanna-Drift-v1.0.2-apk
           path: dist/I-Wanna-Drift-v1.0.2.apk
 
-      - name: Publish signed APK to GitHub Release (manual opt-in only)
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+      - name: Publish signed APK to GitHub Release (explicit opt-in only)
+        if: (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || contains(github.event.head_commit.message, '[release-apk]')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.2"
           APK="dist/I-Wanna-Drift-v1.0.2.apk"
+          cat <<'EOF' > /tmp/release-notes.md
+          ## What's New in v1.0.2
+
+          - **Mount Haruna Touge (Gunma Pass)**: Full 4-section mountain pass with **Downhill** & **Uphill** modes, 3 red checkpoints, 5 consecutive hairpins, summit iron water tower, concrete inside drainage gutters (+12% gutter technique grip bonus), elevation grade gravity, and a live vector mini-map.
+          - **Zero-Flicker 3D Rendering Overhaul**: Eliminated road/car/gantry Z-fighting with contiguous side-by-side road strips, `highp` vertex precision, `EGL_DEPTH_SIZE 24` preference, `near=0.70`, and hardware `glPolygonOffset` on tire skidmarks.
+          - **In-Game Settings Menu**: Accessible from both Garage (`SETTINGS`) and Driving HUD (`SET`) with live draggable **Steering Sensitivity (`0.40x`–`2.00x`)** and **Camera FOV (`45°`–`85°`)** sliders, plus quick Auto/Manual gear and Wheel/Buttons steering toggles.
+          - **Smoother Sculpted 3D Visuals**: Multi-station smooth curved bodywork with interpolated vertex normals on both **Kuroda S15 Vipera** and **Kuroda S13 Kaze**, curved widebody overfender arches, 20-segment deep-dish JDM wheels with inner brake rotors, round exhaust cannons, rounded smoke clouds & mountain trees, and glossy stylized cel-specular highlights.
+
+          ### Install
+          Download `I-Wanna-Drift-v1.0.2.apk` (signed multi-ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64`, Android 5.0+ / API 21+) and install on your Android device.
+          EOF
+          sed -i 's/^          //' /tmp/release-notes.md
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber
+            gh release edit "${TAG}" --title "I Wanna Drift ${TAG} (Android APK)" --notes-file /tmp/release-notes.md
           else
             gh release create "${TAG}" "${APK}" \
               --target "${GITHUB_SHA}" \
               --title "I Wanna Drift ${TAG} (Android APK)" \
-              --notes "Mount Haruna Touge (Downhill/Uphill), Z-fighting anti-flicker fix, Settings menu (Steering Sensitivity & Camera FOV sliders), and smoother sculpted 3D graphics."
+              --notes-file /tmp/release-notes.md
           fi
