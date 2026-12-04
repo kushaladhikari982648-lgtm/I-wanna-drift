@@ -74,15 +74,15 @@ Running at a deterministic **240 Hz fixed substep** (4 substeps per 60 FPS frame
 │   ├── core/
 │   │   ├── math.zig                # Zero-alloc Vec2/Vec3/Mat4 math
 │   │   ├── cars.zig                # Kuroda S15 Vipera & Kuroda S13 Kaze specs
-│   │   ├── physics.zig             # 240 Hz Pacejka drift physics & Auto/Manual gearbox
-│   │   ├── track.zig               # Kaze Drift Park closed circuit + 5 clipping zones
-│   │   ├── mesh.zig                # Procedural FR-Legends low-poly 3D mesh generator
+│   │   ├── physics.zig             # 240 Hz Pacejka drift physics, touge gravity, gutter grip & Auto/Manual gearbox
+│   │   ├── track.zig               # Mount Haruna Touge (4 sections, 3 checkpoints, 5 consecutive hairpins, Downhill/Uphill)
+│   │   ├── mesh.zig                # Procedural FR-Legends low-poly 3D mesh generator (zero-overlap anti-flicker road strips)
 │   │   ├── font.zig                # Embedded 5x7 pixel font
 │   │   ├── input.zig               # Multi-touch HUD layout & input router
-│   │   └── game.zig                # Garage, driving loop, drift combo scoring, smoke & skids
+│   │   └── game.zig                # Garage, touge run timer, sector splits, drift combo scoring, smoke & skids
 │   ├── render/
 │   │   ├── gl_api.zig              # Unified OpenGL ES 2.0 (Android) / WebGL 1.0 (WASM) bindings
-│   │   └── renderer.zig            # Cel-shaded low-poly 3D + batched 2D HUD renderer
+│   │   └── renderer.zig            # Cel-shaded low-poly 3D + live Haruna mini-map + batched 2D HUD renderer
 │   ├── android_entry.zig           # Native Android C-ABI entry exports
 │   └── wasm_entry.zig              # WebAssembly entry exports
 ├── android/

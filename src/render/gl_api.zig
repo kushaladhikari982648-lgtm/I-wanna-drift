@@ -9,6 +9,7 @@ pub const TRIANGLES: u32 = 0x0004;
 pub const DEPTH_TEST: u32 = 0x0B71;
 pub const CULL_FACE: u32 = 0x0B44;
 pub const BLEND: u32 = 0x0BE2;
+pub const POLYGON_OFFSET_FILL: u32 = 0x8037;
 pub const SRC_ALPHA: u32 = 0x0302;
 pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 pub const ARRAY_BUFFER: u32 = 0x8892;
@@ -37,6 +38,7 @@ const wasm_gl = if (is_wasm) struct {
     extern "gl" fn disable(cap: u32) void;
     extern "gl" fn depthMask(flag: u8) void;
     extern "gl" fn blendFunc(sfactor: u32, dfactor: u32) void;
+    extern "gl" fn polygonOffset(factor: f32, units: f32) void;
     extern "gl" fn createProgramFromSrc(vs_ptr: [*]const u8, vs_len: usize, fs_ptr: [*]const u8, fs_len: usize) u32;
     extern "gl" fn useProgram(prog: u32) void;
     extern "gl" fn getAttribLocation(prog: u32, name_ptr: [*]const u8, name_len: usize) i32;
@@ -64,6 +66,7 @@ const wasm_gl = if (is_wasm) struct {
     extern fn glDisable(cap: u32) callconv(.c) void;
     extern fn glDepthMask(flag: u8) callconv(.c) void;
     extern fn glBlendFunc(sfactor: u32, dfactor: u32) callconv(.c) void;
+    extern fn glPolygonOffset(factor: f32, units: f32) callconv(.c) void;
     extern fn glCreateShader(typ: u32) callconv(.c) u32;
     extern fn glShaderSource(shader: u32, count: i32, strings: [*]const [*]const u8, lengths: ?[*]const i32) callconv(.c) void;
     extern fn glCompileShader(shader: u32) callconv(.c) void;
@@ -121,6 +124,10 @@ pub fn depthMask(write: bool) void {
 
 pub fn blendFunc(s: u32, d: u32) void {
     if (is_wasm) wasm_gl.blendFunc(s, d) else wasm_gl.glBlendFunc(s, d);
+}
+
+pub fn polygonOffset(factor: f32, units: f32) void {
+    if (is_wasm) wasm_gl.polygonOffset(factor, units) else wasm_gl.glPolygonOffset(factor, units);
 }
 
 pub fn createProgram(vs: []const u8, fs: []const u8) u32 {

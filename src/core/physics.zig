@@ -26,8 +26,11 @@ pub const CarPhysics = struct {
 
     // World kinematics
     x: f32 = 0.0,
+    y: f32 = 0.0, // live 3D mountain road elevation
     z: f32 = 0.0,
     yaw: f32 = 0.0, // rad; 0 = +Z, +yaw = left (+X), -yaw = right (-X)
+    road_pitch: f32 = 0.0, // smooth 3D road slope along car forward axis
+    track_seg_hint: usize = 6,
     vx: f32 = 0.0,
     vz: f32 = 0.0,
     omega_right: f32 = 0.0, // rad/s clockwise/RIGHT from above (yaw -= omega_right * dt)
@@ -67,7 +70,7 @@ pub const CarPhysics = struct {
     rear_slip: f32 = 0.0, // 0..1+ normalized rear tire slip (for smoke, skidmarks, audio)
     front_slip: f32 = 0.0,
     is_drifting: bool = false,
-    on_curb: bool = false,
+    in_gutter: bool = false,
     off_track: bool = false,
     wall_scrape: f32 = 0.0, // >0 on recent wall tap
     brake_light: bool = false,
@@ -76,13 +79,15 @@ pub const CarPhysics = struct {
     fz_front: f32 = 6000.0,
     fz_rear: f32 = 6000.0,
 
-    pub fn init(car_id: cars.CarId, start_x: f32, start_z: f32, start_yaw: f32, tx_mode: TransmissionMode) CarPhysics {
+    pub fn init(car_id: cars.CarId, start_x: f32, start_y: f32, start_z: f32, start_yaw: f32, start_seg: usize, tx_mode: TransmissionMode) CarPhysics {
         const spec = cars.getCar(car_id);
         var p = CarPhysics{
             .spec = spec,
             .x = start_x,
+            .y = start_y,
             .z = start_z,
             .yaw = start_yaw,
+            .track_seg_hint = start_seg,
             .rpm = spec.idle_rpm,
             .gear = 1,
             .tx_mode = tx_mode,
@@ -93,15 +98,15 @@ pub const CarPhysics = struct {
         return p;
     }
 
-    pub fn resetToPose(self: *CarPhysics, start_x: f32, start_z: f32, start_yaw: f32) void {
+    pub fn resetToPose(self: *CarPhysics, start_x: f32, start_y: f32, start_z: f32, start_yaw: f32, start_seg: usize) void {
         const id = self.spec.id;
         const mode = self.tx_mode;
-        self.* = CarPhysics.init(id, start_x, start_z, start_yaw, mode);
+        self.* = CarPhysics.init(id, start_x, start_y, start_z, start_yaw, start_seg, mode);
     }
 
-    pub fn setCar(self: *CarPhysics, car_id: cars.CarId, start_x: f32, start_z: f32, start_yaw: f32) void {
+    pub fn setCar(self: *CarPhysics, car_id: cars.CarId, start_x: f32, start_y: f32, start_z: f32, start_yaw: f32, start_seg: usize) void {
         const mode = self.tx_mode;
-        self.* = CarPhysics.init(car_id, start_x, start_z, start_yaw, mode);
+        self.* = CarPhysics.init(car_id, start_x, start_y, start_z, start_yaw, start_seg, mode);
     }
 
     pub fn toggleTransmission(self: *CarPhysics) void {
@@ -195,11 +200,19 @@ pub const CarPhysics = struct {
         self.speed_ms = speed;
         self.speed_kmh = speed * 3.6;
 
-        // Track surface query
-        const tq = track.query(self.x, self.z);
-        self.on_curb = tq.on_curb;
-        self.off_track = !tq.on_asphalt and !tq.on_curb;
-        const surface_grip: f32 = if (self.off_track) 0.74 else if (self.on_curb) 0.94 else 1.0;
+        // Track surface query (using local segment hint so switchbacks never cross-jump!)
+        const tq = track.queryNear(self.x, self.z, self.track_seg_hint);
+        self.track_seg_hint = tq.segment_idx;
+        self.y = tq.elevation;
+        self.in_gutter = tq.in_gutter;
+        self.off_track = !tq.on_asphalt and !tq.in_gutter;
+        // Iconic Mount Haruna gutter technique: hooking inside gutter adds lateral rail bite!
+        const surface_grip: f32 = if (self.off_track) 0.78 else if (self.in_gutter) 1.12 else 1.0;
+
+        // Smooth road slope along car heading (downhill slope < 0 -> gravity pulls forward!)
+        const heading_dot = fwd.dot(tq.tangent);
+        const target_road_pitch = std.math.atan(tq.slope * heading_dot);
+        self.road_pitch = math.lerp(self.road_pitch, target_road_pitch, math.clamp(12.0 * dt, 0.0, 1.0));
 
         // Body slip angle (beta)
         const beta = if (speed > 2.2) std.math.atan2(v_lat, @max(@abs(v_lon), 0.5)) else 0.0;
@@ -425,11 +438,12 @@ pub const CarPhysics = struct {
         const aero_drag = -0.30 * v_lon * @abs(v_lon);
         const roll_resist = -0.012 * total_weight * math.clamp(v_lon, -1.0, 1.0) * (if (self.off_track) @as(f32, 3.0) else @as(f32, 1.0));
 
-        // Combine local forces (accounting for front wheel steer projection!)
+        // Combine local forces (accounting for front wheel steer projection + touge gravity!)
         const cos_s = @cos(self.steer_angle);
         const sin_s = @sin(self.steer_angle);
+        const gravity_lon = -sp.mass_kg * g * (tq.slope * heading_dot) * 0.85;
 
-        const fx_total = fx_rear_actual + fx_front_brake * cos_s - fy_front_raw * sin_s * 0.32 + aero_drag + roll_resist;
+        const fx_total = fx_rear_actual + fx_front_brake * cos_s - fy_front_raw * sin_s * 0.32 + aero_drag + roll_resist + gravity_lon;
         const fy_total = fy_rear_raw + fy_front_raw * cos_s + fx_front_brake * sin_s;
 
         // Yaw torque around vertical axis (+omega_right = turning RIGHT)
@@ -453,9 +467,9 @@ pub const CarPhysics = struct {
         self.vz += az_world * dt;
         self.omega_right += (yaw_torque / sp.yaw_inertia) * dt;
 
-        // Clean low-speed resting stop (zero creeping when parked!)
+        // Clean low-speed resting stop (zero creeping when parked on a mountain hill!)
         if (speed < 0.7 and throttle < 0.05 and (brake > 0.05 or input.handbrake or speed < 0.25)) {
-            const stop_damp = @exp(-10.0 * dt);
+            const stop_damp = @exp(-12.0 * dt);
             self.vx *= stop_damp;
             self.vz *= stop_damp;
             self.omega_right *= stop_damp;
@@ -469,7 +483,9 @@ pub const CarPhysics = struct {
         // ============================================================
         // 6. TRACK BARRIER / WALL-TAP COLLISION
         // ============================================================
-        const tq_after = track.query(self.x, self.z);
+        const tq_after = track.queryNear(self.x, self.z, self.track_seg_hint);
+        self.track_seg_hint = tq_after.segment_idx;
+        self.y = tq_after.elevation;
         if (tq_after.hit_wall) {
             self.x += tq_after.wall_normal.x * tq_after.penetration;
             self.z += tq_after.wall_normal.y * tq_after.penetration;
@@ -520,16 +536,17 @@ pub const CarPhysics = struct {
 
 test "auto transmission accelerates through gears and manual shifts work" {
     const tr = Track.init();
-    const sp = tr.startPose();
-    var car = CarPhysics.init(.s15_vipera, sp.x, sp.z, sp.yaw, .auto);
+    const p = tr.points[435]; // Long straight in Section 4
+    const yaw = std.math.atan2(p.tangent.x, p.tangent.y);
+    var car = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 435, .auto);
 
-    // Full throttle straight for 4.5 seconds
+    // Full throttle straight for 4.0 seconds
     const gas = ControlInput{ .throttle = 1.0 };
     var i: usize = 0;
-    while (i < 270) : (i += 1) {
+    while (i < 240) : (i += 1) {
         car.step(1.0 / 60.0, gas, &tr);
     }
-    try std.testing.expect(car.speed_kmh > 90.0);
+    try std.testing.expect(car.speed_kmh > 85.0);
     try std.testing.expect(car.gear >= 2);
     try std.testing.expect(car.boost_bar > 0.3);
 
@@ -545,12 +562,14 @@ test "auto transmission accelerates through gears and manual shifts work" {
 
 test "handbrake + steering initiates realistic drift on both S15 Vipera and S13 Kaze" {
     const tr = Track.init();
-    const sp = tr.startPose();
+    // Test on the long fast Section 1 straight (sample 65)
+    const p = tr.points[65];
+    const yaw = std.math.atan2(p.tangent.x, p.tangent.y);
 
     for ([_]cars.CarId{ .s15_vipera, .s13_kaze }) |cid| {
-        var car = CarPhysics.init(cid, sp.x, sp.z, sp.yaw, .auto);
+        var car = CarPhysics.init(cid, p.pos.x, p.y, p.pos.y, yaw, 65, .auto);
         // Build speed on straight
-        for (0..130) |_| {
+        for (0..110) |_| {
             car.step(1.0 / 60.0, .{ .throttle = 1.0 }, &tr);
         }
         // Flick right + handbrake kick

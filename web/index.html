@@ -25,7 +25,7 @@
   <script>
   (() => {
     const canvas = document.getElementById('gl');
-    const gl = canvas.getContext('webgl', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance' });
     if (!gl) { document.body.innerHTML = '<p style="color:#fff;padding:24px">WebGL unavailable</p>'; return; }
 
     let mem = null;
@@ -47,6 +47,7 @@
       disable: (cap) => gl.disable(cap),
       depthMask: (flag) => gl.depthMask(flag !== 0),
       blendFunc: (s, d) => gl.blendFunc(s, d),
+      polygonOffset: (f, u) => gl.polygonOffset(f, u),
       createProgramFromSrc: (vsPtr, vsLen, fsPtr, fsLen) => {
         const vs = gl.createShader(gl.VERTEX_SHADER);
         gl.shaderSource(vs, readStr(vsPtr, vsLen));

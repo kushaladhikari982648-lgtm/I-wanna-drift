@@ -1,6 +1,7 @@
 const std = @import("std");
 const math = @import("../core/math.zig");
 const cars = @import("../core/cars.zig");
+const track_mod = @import("../core/track.zig");
 const mesh_mod = @import("../core/mesh.zig");
 const font = @import("../core/font.zig");
 const input_mod = @import("../core/input.zig");
@@ -16,10 +17,10 @@ const GameState = game_mod.GameState;
 const LOGO_RGBA: []const u8 = @embedFile("../core/logo_128.rgba");
 
 // =========================================================================
-// GLSL ES 1.00 Shaders (100% compatible with OpenGL ES 2.0 & WebGL 1.0)
+// GLSL ES 1.00 Shaders (highp in VS eliminates mobile vertex/depth jitter!)
 // =========================================================================
 const VS_3D =
-    \\precision mediump float;
+    \\precision highp float;
     \\attribute vec3 aPos;
     \\attribute vec3 aNorm;
     \\attribute vec3 aCol;
@@ -29,12 +30,11 @@ const VS_3D =
     \\varying vec3 vCol;
     \\varying float vDist;
     \\void main() {
-    \\    vec4 worldPos = uModel * vec4(aPos, 1.0);
     \\    vec4 clipPos = uMVP * vec4(aPos, 1.0);
     \\    gl_Position = clipPos;
     \\    vNorm = normalize((uModel * vec4(aNorm, 0.0)).xyz);
     \\    vCol = aCol;
-    \\    vDist = clipPos.z;
+    \\    vDist = clipPos.w;
     \\}
 ;
 
@@ -48,21 +48,21 @@ const FS_3D =
     \\uniform float uUnlit;
     \\void main() {
     \\    vec3 n = normalize(vNorm);
-    \\    vec3 sunDir = normalize(vec3(0.45, 0.82, 0.35));
+    \\    vec3 sunDir = normalize(vec3(0.45, 0.80, 0.38));
     \\    float ndl = dot(n, sunDir);
     \\    // FR-Legends-inspired crisp stylized 2-tone cel + hemisphere low-poly shading!
     \\    float cel = smoothstep(-0.08, 0.08, ndl) * 0.42 + smoothstep(0.48, 0.62, ndl) * 0.22;
     \\    float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    \\    vec3 lit = vCol * (0.48 + cel) + vec3(0.05, 0.08, 0.14) * hemi;
+    \\    vec3 lit = vCol * (0.48 + cel) + vec3(0.05, 0.07, 0.13) * hemi;
     \\    vec3 baseCol = mix(lit, vCol, uUnlit) * uTint.rgb;
-    \\    float fog = clamp((vDist - 130.0) / 210.0, 0.0, 0.85);
+    \\    float fog = clamp((vDist - 160.0) / 260.0, 0.0, 0.85);
     \\    vec3 finalCol = mix(baseCol, uFogCol, fog);
     \\    gl_FragColor = vec4(finalCol, uTint.a);
     \\}
 ;
 
 const VS_2D =
-    \\precision mediump float;
+    \\precision highp float;
     \\attribute vec2 aPos;
     \\attribute vec2 aUV;
     \\attribute vec4 aCol;
@@ -100,11 +100,11 @@ const HudVert = extern struct {
     a: f32,
 };
 
-const MAX_HUD_VERTS: usize = 24576;
+const MAX_HUD_VERTS: usize = 32768;
 const MAX_SKID_VERTS: usize = game_mod.MAX_SKIDS * 6;
 
-// Static scratch buffers (ZERO heap allocation for ultra-fast low-end mobile performance!)
-var s_track_verts: [32768]Vertex = undefined;
+// Static scratch buffers (ZERO heap allocation for low-end mobile!)
+var s_track_verts: [98304]Vertex = undefined;
 var s_car_verts: [2048]Vertex = undefined;
 var s_wheel_verts: [512]Vertex = undefined;
 var s_brake_verts: [128]Vertex = undefined;
@@ -156,7 +156,6 @@ pub const Renderer = struct {
     pub fn init(self: *Renderer, gs: *const GameState) void {
         self.* = .{};
 
-        // 1. Compile 3D & 2D shaders
         self.prog3d = gl.createProgram(VS_3D, FS_3D);
         self.a3_pos = gl.getAttribLocation(self.prog3d, "aPos");
         self.a3_norm = gl.getAttribLocation(self.prog3d, "aNorm");
@@ -175,14 +174,14 @@ pub const Renderer = struct {
         self.u2_tex = gl.getUniformLocation(self.prog2d, "uTex");
         self.u2_use_tex = gl.getUniformLocation(self.prog2d, "uUseTex");
 
-        // 2. Upload static track mesh
+        // Upload static Mount Haruna Touge mesh
         const t_slice = mesh_mod.buildTrackMesh(&gs.track, &s_track_verts);
         self.vbo_track = gl.createBuffer();
         gl.bindBuffer(self.vbo_track);
         gl.bufferData(Vertex, t_slice, gl.STATIC_DRAW);
         self.count_track = t_slice.len;
 
-        // 3. Upload BOTH cars (Kuroda S15 Vipera & Kuroda S13 Kaze) and their custom rims
+        // Upload ONLY our 2 cars (Kuroda S15 Vipera & Kuroda S13 Kaze) and their rims
         for ([_]cars.CarId{ .s15_vipera, .s13_kaze }) |cid| {
             const idx = @intFromEnum(cid);
             const car_slice = mesh_mod.buildCarBodyMesh(cid, &s_car_verts);
@@ -198,7 +197,6 @@ pub const Renderer = struct {
             self.count_wheels[idx] = wh_slice.len;
         }
 
-        // 4. Upload brake light & low-poly smoke puff meshes
         const brk_slice = mesh_mod.buildBrakeLightMesh(&s_brake_verts);
         self.vbo_brake = gl.createBuffer();
         gl.bindBuffer(self.vbo_brake);
@@ -211,11 +209,8 @@ pub const Renderer = struct {
         gl.bufferData(Vertex, smk_slice, gl.STATIC_DRAW);
         self.count_smoke = smk_slice.len;
 
-        // 5. Dynamic VBOs for skidmarks & 2D HUD
         self.vbo_skids = gl.createBuffer();
         self.vbo_hud = gl.createBuffer();
-
-        // 6. Upload embedded 128x128 I WANNA DRIFT mock logo texture!
         self.tex_logo = gl.createTextureRGBA(128, 128, LOGO_RGBA);
         self.initialized = true;
     }
@@ -227,15 +222,15 @@ pub const Renderer = struct {
         const h: i32 = @intFromFloat(gs.screen_h);
         gl.viewport(0, 0, w, h);
 
-        // Crisp stylized FR-Legends Japanese sky blue!
-        const sky_r: f32 = 0.44;
-        const sky_g: f32 = 0.72;
-        const sky_b: f32 = 0.96;
+        // Crisp stylized Japanese mountain touge twilight-blue sky
+        const sky_r: f32 = 0.28;
+        const sky_g: f32 = 0.44;
+        const sky_b: f32 = 0.68;
         gl.clearColor(sky_r, sky_g, sky_b, 1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
         // ============================================================
-        // PASS 1: 3D LOW-POLY WORLD
+        // PASS 1: 3D LOW-POLY WORLD (near=0.70 for crisp depth precision!)
         // ============================================================
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
@@ -248,18 +243,18 @@ pub const Renderer = struct {
 
         const aspect = gs.screen_w / @max(gs.screen_h, 1.0);
         const fov: f32 = if (gs.mode == .garage) 46.0 * math.DEG2RAD else 58.0 * math.DEG2RAD;
-        const proj = Mat4.perspective(fov, aspect, 0.25, 420.0);
+        const proj = Mat4.perspective(fov, aspect, 0.70, 440.0);
         const view = Mat4.lookAt(gs.cam_pos, gs.cam_target, Vec3.init(0, 1, 0));
         const vp = Mat4.mul(proj, view);
 
-        // 1A. Static Track & Scenery
+        // 1A. Static Mount Haruna Touge & Scenery
         const id_mat = Mat4.identity();
         self.drawMesh3D(self.vbo_track, self.count_track, &vp, &id_mat, 1, 1, 1, 1, 0.0);
 
-        // 1B. Persistent Rubber Skidmarks on Asphalt
+        // 1B. Persistent Rubber Skidmarks (with hardware polygonOffset -> ZERO Z-fighting!)
         self.drawSkidmarks(gs, &vp);
 
-        // 1C. Player Car (Body + 4 Animated Cambered Drift Wheels + Glowing Brake Lights)
+        // 1C. Player Car (Body + 4 Animated Cambered Drift Wheels + Brake Lights)
         self.drawCar(gs, &vp);
 
         // 1D. Geometric Puffy Tire Smoke & Exhaust Backfire Flames
@@ -284,7 +279,7 @@ pub const Renderer = struct {
         gl.disableVertexAttribArray(self.a3_col);
 
         // ============================================================
-        // PASS 2: 2D MOBILE HUD & MOCK LOGO
+        // PASS 2: 2D MOBILE HUD, MINI-MAP & MOCK LOGO
         // ============================================================
         self.renderHud(gs);
     }
@@ -327,12 +322,13 @@ pub const Renderer = struct {
         for (gs.skids) |sk| {
             if (!sk.active) continue;
             if (n + 6 > MAX_SKID_VERTS) break;
-            const y: f32 = 0.025;
-            const c: f32 = 0.07;
-            const a0 = Vertex{ .px = sk.x0 - sk.rx, .py = y, .pz = sk.z0 - sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
-            const a1 = Vertex{ .px = sk.x0 + sk.rx, .py = y, .pz = sk.z0 + sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
-            const b1 = Vertex{ .px = sk.x1 + sk.rx, .py = y, .pz = sk.z1 + sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
-            const b0 = Vertex{ .px = sk.x1 - sk.rx, .py = y, .pz = sk.z1 - sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
+            const y0 = sk.y0 + 0.045;
+            const y1 = sk.y1 + 0.045;
+            const c: f32 = 0.06;
+            const a0 = Vertex{ .px = sk.x0 - sk.rx, .py = y0, .pz = sk.z0 - sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
+            const a1 = Vertex{ .px = sk.x0 + sk.rx, .py = y0, .pz = sk.z0 + sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
+            const b1 = Vertex{ .px = sk.x1 + sk.rx, .py = y1, .pz = sk.z1 + sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
+            const b0 = Vertex{ .px = sk.x1 - sk.rx, .py = y1, .pz = sk.z1 - sk.rz, .nx = 0, .ny = 1, .nz = 0, .r = c, .g = c, .b = c };
             s_skid_verts[n + 0] = a0;
             s_skid_verts[n + 1] = a1;
             s_skid_verts[n + 2] = b1;
@@ -342,41 +338,45 @@ pub const Renderer = struct {
             n += 6;
         }
         if (n == 0) return;
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(-2.0, -2.0);
+        gl.depthMask(false);
         gl.bindBuffer(self.vbo_skids);
         gl.bufferData(Vertex, s_skid_verts[0..n], gl.DYNAMIC_DRAW);
         const id = Mat4.identity();
-        self.drawMesh3D(self.vbo_skids, n, vp, &id, 1, 1, 1, 0.72, 1.0);
+        self.drawMesh3D(self.vbo_skids, n, vp, &id, 1, 1, 1, 0.75, 1.0);
+        gl.depthMask(true);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
     }
 
     fn drawCar(self: *const Renderer, gs: *const GameState, vp: *const Mat4) void {
         const car = &gs.car;
         const cid = @intFromEnum(car.spec.id);
 
-        // Base world chassis transform
-        const car_base = Mat4.mul(Mat4.translate(car.x, 0.0, car.z), Mat4.rotateY(car.yaw));
+        // Base world chassis transform following real 3D Mount Haruna elevation & grade!
+        const car_base = Mat4.mul(
+            Mat4.translate(car.x, car.y, car.z),
+            Mat4.mul(Mat4.rotateY(car.yaw), Mat4.rotateX(-car.road_pitch)),
+        );
 
-        // Body transform with live realistic suspension pitch & roll!
         const susp = Mat4.mul(
             Mat4.translate(0.0, 0.04, 0.0),
             Mat4.mul(Mat4.rotateZ(car.body_roll), Mat4.rotateX(-car.body_pitch)),
         );
         const body_mat = Mat4.mul(car_base, susp);
 
-        // Hide body in hood cam? Actually seeing the sculpted low-poly hood in hood cam looks awesome!
         self.drawMesh3D(self.vbo_cars[cid], self.count_cars[cid], vp, &body_mat, 1, 1, 1, 1, 0.0);
 
-        // Glowing brake lights when braking or pulling handbrake!
         if (car.brake_light) {
             self.drawMesh3D(self.vbo_brake, self.count_brake, vp, &body_mat, 1.0, 0.15, 0.18, 1.0, 1.0);
         }
 
-        // 4 Animated Drift Wheels (front wheels steer + subtle JDM -5 deg negative drift camber!)
         const hw = car.spec.track_width * 0.5 + 0.06;
         const wheel_defs = [_]struct { x: f32, z: f32, is_front: bool, side_sign: f32 }{
-            .{ .x = hw, .z = 1.24, .is_front = true, .side_sign = 1.0 }, // Front Left (+X)
-            .{ .x = -hw, .z = 1.24, .is_front = true, .side_sign = -1.0 }, // Front Right (-X)
-            .{ .x = hw, .z = -1.26, .is_front = false, .side_sign = 1.0 }, // Rear Left (+X)
-            .{ .x = -hw, .z = -1.26, .is_front = false, .side_sign = -1.0 }, // Rear Right (-X)
+            .{ .x = hw, .z = 1.24, .is_front = true, .side_sign = 1.0 },
+            .{ .x = -hw, .z = 1.24, .is_front = true, .side_sign = -1.0 },
+            .{ .x = hw, .z = -1.26, .is_front = false, .side_sign = 1.0 },
+            .{ .x = -hw, .z = -1.26, .is_front = false, .side_sign = -1.0 },
         };
 
         for (wheel_defs) |wd| {
@@ -458,21 +458,12 @@ pub const Renderer = struct {
         const nx = (-dy / len) * (thick * 0.5);
         const ny = (dx / len) * (thick * 0.5);
 
-        const p0x = x0 + nx;
-        const p0y = y0 + ny;
-        const p1x = x0 - nx;
-        const p1y = y0 - ny;
-        const p2x = x1 - nx;
-        const p2y = y1 - ny;
-        const p3x = x1 + nx;
-        const p3y = y1 + ny;
-
-        s_hud_verts[self.hud_len + 0] = .{ .x = p0x, .y = p0y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
-        s_hud_verts[self.hud_len + 1] = .{ .x = p1x, .y = p1y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
-        s_hud_verts[self.hud_len + 2] = .{ .x = p2x, .y = p2y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
-        s_hud_verts[self.hud_len + 3] = .{ .x = p0x, .y = p0y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
-        s_hud_verts[self.hud_len + 4] = .{ .x = p2x, .y = p2y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
-        s_hud_verts[self.hud_len + 5] = .{ .x = p3x, .y = p3y, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 0] = .{ .x = x0 + nx, .y = y0 + ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 1] = .{ .x = x0 - nx, .y = y0 - ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 2] = .{ .x = x1 - nx, .y = y1 - ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 3] = .{ .x = x0 + nx, .y = y0 + ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 4] = .{ .x = x1 - nx, .y = y1 - ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+        s_hud_verts[self.hud_len + 5] = .{ .x = x1 + nx, .y = y1 + ny, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
         self.hud_len += 6;
     }
 
@@ -509,6 +500,72 @@ pub const Renderer = struct {
         self.drawText(text, cx - tw * 0.5, cy - th * 0.5, px, col);
     }
 
+    /// Crisp vector Mini-Map displaying the exact Mount Haruna Touge layout (image-1.jpeg),
+    /// 3 red Checkpoints, Start/Finish markers, and live moving car dot!
+    fn drawMiniMap(self: *Renderer, gs: *const GameState, box: Rect) void {
+        const tr = &gs.track;
+        const dark_bg = [4]f32{ 0.05, 0.07, 0.12, 0.78 };
+        const bd = [4]f32{ 0.25, 0.36, 0.48, 0.85 };
+        self.pushBorderRect(box, 1.5, dark_bg, bd);
+
+        const pad = box.w * 0.08;
+        const inner_w = box.w - pad * 2.0;
+        const inner_h = box.h - pad * 2.0;
+        const span_x = @max(tr.max_x - tr.min_x, 1.0);
+        const span_z = @max(tr.max_z - tr.min_z, 1.0);
+
+        const mapX = struct {
+            fn f(wx: f32, b: Rect, p: f32, iw: f32, minx: f32, sx: f32) f32 {
+                return b.x + p + ((wx - minx) / sx) * iw;
+            }
+        }.f;
+        const mapY = struct {
+            fn f(wz: f32, b: Rect, p: f32, ih: f32, maxz: f32, sz: f32) f32 {
+                // North (+Z) is top of map matching image-1.jpeg!
+                return b.y + p + ((maxz - wz) / sz) * ih;
+            }
+        }.f;
+
+        // Draw touge spline every 4th sample (120 crisp segments)
+        const road_col = [4]f32{ 0.78, 0.84, 0.90, 0.90 };
+        const step: usize = 4;
+        var i: usize = 0;
+        while (i + step < track_mod.TRACK_SAMPLES) : (i += step) {
+            const p0 = tr.points[i].pos;
+            const p1 = tr.points[i + step].pos;
+            const x0 = mapX(p0.x, box, pad, inner_w, tr.min_x, span_x);
+            const y0 = mapY(p0.y, box, pad, inner_h, tr.max_z, span_z);
+            const x1 = mapX(p1.x, box, pad, inner_w, tr.min_x, span_x);
+            const y1 = mapY(p1.y, box, pad, inner_h, tr.max_z, span_z);
+            self.pushLineSeg(x0, y0, x1, y1, 2.8, road_col);
+        }
+
+        // Red Checkpoint dots matching チェックポイント on image-1.jpeg
+        for (tr.checkpoints, 0..) |cp_idx, ci| {
+            const cp = tr.points[cp_idx].pos;
+            const cx = mapX(cp.x, box, pad, inner_w, tr.min_x, span_x);
+            const cy = mapY(cp.y, box, pad, inner_h, tr.max_z, span_z);
+            const done = gs.cp_passed[ci];
+            self.pushQuad2D(cx - 3.5, cy - 3.5, 7.0, 7.0, if (done) 0.16 else 0.96, if (done) 0.92 else 0.18, if (done) 0.56 else 0.24, 1.0);
+        }
+
+        // Start & Finish green/amber squares
+        const s_pt = tr.points[6].pos;
+        const f_pt = tr.points[track_mod.TRACK_SAMPLES - 14].pos;
+        const sx = mapX(s_pt.x, box, pad, inner_w, tr.min_x, span_x);
+        const sy = mapY(s_pt.y, box, pad, inner_h, tr.max_z, span_z);
+        const fx = mapX(f_pt.x, box, pad, inner_w, tr.min_x, span_x);
+        const fy = mapY(f_pt.y, box, pad, inner_h, tr.max_z, span_z);
+        self.pushQuad2D(sx - 4.0, sy - 4.0, 8.0, 8.0, 0.96, 0.22, 0.28, 1.0);
+        self.pushQuad2D(fx - 4.0, fy - 4.0, 8.0, 8.0, 0.98, 0.78, 0.14, 1.0);
+
+        // Live glowing Cyan Player Dot!
+        const px = mapX(gs.car.x, box, pad, inner_w, tr.min_x, span_x);
+        const py = mapY(gs.car.z, box, pad, inner_h, tr.max_z, span_z);
+        self.pushQuad2D(px - 5.5, py - 5.5, 11.0, 11.0, 1.0, 1.0, 1.0, 1.0);
+        self.pushQuad2D(px - 4.0, py - 4.0, 8.0, 8.0, 0.08, 0.90, 1.0, 1.0);
+    }
+
     fn renderHud(self: *Renderer, gs: *const GameState) void {
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
@@ -529,21 +586,20 @@ pub const Renderer = struct {
 
         const cyan = [4]f32{ 0.08, 0.85, 0.96, 1.0 };
         const red = [4]f32{ 0.95, 0.16, 0.32, 1.0 };
+        const amber = [4]f32{ 0.98, 0.74, 0.16, 1.0 };
         const white = [4]f32{ 0.96, 0.97, 0.99, 1.0 };
         const muted = [4]f32{ 0.68, 0.74, 0.82, 1.0 };
         const dark_bg = [4]f32{ 0.06, 0.08, 0.12, 0.84 };
 
-        // Left garage backdrop strip
         self.pushQuad2D(0, 0, lay.car_s15_rect.w + pad * 2.2, lay.h, 0.04, 0.06, 0.10, 0.68);
 
-        // Subtle title tagline beside logo
-        const logo_size = u * 2.25;
+        const logo_size = u * 2.15;
         const logo_x = pad + u * 0.15;
-        const logo_y = pad * 0.8;
-        self.drawText("LOW-POLY", logo_x + logo_size + u * 0.2, logo_y + u * 0.45, u * 0.042, cyan);
-        self.drawText("DRIFT SIM", logo_x + logo_size + u * 0.2, logo_y + u * 0.88, u * 0.042, white);
-        self.drawText("ZIG NATIVE", logo_x + logo_size + u * 0.2, logo_y + u * 1.38, u * 0.028, red);
-        self.drawText("SELECT CAR (2)", lay.car_s15_rect.x, lay.car_s15_rect.y - u * 0.34, u * 0.032, muted);
+        const logo_y = pad * 0.7;
+        self.drawText("MT. HARUNA", logo_x + logo_size + u * 0.18, logo_y + u * 0.40, u * 0.038, cyan);
+        self.drawText("TOUGE SIM", logo_x + logo_size + u * 0.18, logo_y + u * 0.82, u * 0.038, white);
+        self.drawText("ZIG NATIVE", logo_x + logo_size + u * 0.18, logo_y + u * 1.32, u * 0.026, red);
+        self.drawText("SELECT CAR (2)", lay.car_s15_rect.x, lay.car_s15_rect.y - u * 0.30, u * 0.030, muted);
 
         // Only 2 Car Cards: Kuroda S15 Vipera & Kuroda S13 Kaze
         const car_rects = [2]Rect{ lay.car_s15_rect, lay.car_s13_rect };
@@ -556,23 +612,22 @@ pub const Renderer = struct {
             const bg = if (sel) [4]f32{ 0.10, 0.18, 0.26, 0.92 } else dark_bg;
             self.pushBorderRect(r, if (sel) 3.0 else 1.5, bg, bd);
 
-            // Color swatch bar matching the car's signature livery!
             self.pushQuad2D(r.x + 8, r.y + 8, u * 0.18, r.h - 16, spec.body_primary.r, spec.body_primary.g, spec.body_primary.b, 1.0);
             self.pushQuad2D(r.x + 8, r.y + r.h * 0.58, u * 0.18, r.h * 0.42 - 8, spec.body_secondary.r, spec.body_secondary.g, spec.body_secondary.b, 1.0);
 
-            self.drawText(spec.name, r.x + u * 0.38, r.y + u * 0.18, u * 0.036, if (sel) white else muted);
-            self.drawText(spec.tagline, r.x + u * 0.38, r.y + u * 0.56, u * 0.025, if (sel) cyan else muted);
-            self.drawText(spec.engine_code, r.x + u * 0.38, r.y + u * 0.84, u * 0.022, muted);
+            self.drawText(spec.name, r.x + u * 0.38, r.y + u * 0.16, u * 0.034, if (sel) white else muted);
+            self.drawText(spec.tagline, r.x + u * 0.38, r.y + u * 0.52, u * 0.024, if (sel) cyan else muted);
+            self.drawText(spec.engine_code, r.x + u * 0.38, r.y + u * 0.78, u * 0.021, muted);
         }
 
-        // Gear Mode & Steering Style toggles right below car cards
+        // Gear Mode, Steering Style & Touge Direction (Downhill / Uphill!) toggles
         const tx_is_man = gs.car.tx_mode == .manual;
         self.pushBorderRect(lay.menu_tx_rect, 2.0, dark_bg, if (tx_is_man) red else cyan);
         self.drawTextCentered(
             if (tx_is_man) "GEAR:MANUAL" else "GEAR:AUTO",
             lay.menu_tx_rect.cx(),
             lay.menu_tx_rect.cy(),
-            u * 0.028,
+            u * 0.026,
             if (tx_is_man) red else cyan,
         );
 
@@ -582,40 +637,54 @@ pub const Renderer = struct {
             if (is_whl) "STEER:WHEEL" else "STEER:BTNS",
             lay.menu_steer_rect.cx(),
             lay.menu_steer_rect.cy(),
-            u * 0.028,
+            u * 0.026,
             white,
         );
 
-        // Right-top Selected Car Specs & Stat Bars panel!
+        const is_dh = gs.direction == .downhill;
+        self.pushBorderRect(lay.menu_dir_rect, 2.0, dark_bg, if (is_dh) amber else cyan);
+        self.drawTextCentered(
+            if (is_dh) "HARUNA: DOWNHILL" else "HARUNA: UPHILL",
+            lay.menu_dir_rect.cx(),
+            lay.menu_dir_rect.cy(),
+            u * 0.028,
+            if (is_dh) amber else cyan,
+        );
+
+        // Right-top Selected Car Specs + Mount Haruna Touge Mini-Map Preview!
         const sp = gs.car.spec;
         const spec_w = u * 4.4;
-        const spec_h = u * 2.15;
+        const spec_h = u * 2.05;
         const spec_r = Rect{ .x = lay.w - pad - spec_w, .y = pad, .w = spec_w, .h = spec_h };
         self.pushBorderRect(spec_r, 2.0, dark_bg, [4]f32{ 0.25, 0.32, 0.44, 0.85 });
-        self.drawText(sp.name, spec_r.x + u * 0.22, spec_r.y + u * 0.18, u * 0.036, white);
-        var hp_buf: [24]u8 = undefined;
+        self.drawText(sp.name, spec_r.x + u * 0.22, spec_r.y + u * 0.16, u * 0.035, white);
+        var hp_buf: [28]u8 = undefined;
         const hp_txt = std.fmt.bufPrint(&hp_buf, "{d} HP // {d}-SPEED", .{ sp.horsepower_display, sp.num_gears }) catch "TURBO RWD";
-        self.drawText(hp_txt, spec_r.x + u * 0.22, spec_r.y + u * 0.56, u * 0.024, cyan);
+        self.drawText(hp_txt, spec_r.x + u * 0.22, spec_r.y + u * 0.52, u * 0.024, cyan);
 
         const bar_labels = [3][]const u8{ "PWR", "ANG", "AGL" };
         const bar_vals = [3]u8{ sp.stat_power, sp.stat_angle, sp.stat_agility };
         const bar_cols = [3][4]f32{ red, cyan, [4]f32{ 0.24, 0.90, 0.56, 1.0 } };
         for (0..3) |bi| {
-            const by = spec_r.y + u * (0.98 + @as(f32, @floatFromInt(bi)) * 0.34);
-            self.drawText(bar_labels[bi], spec_r.x + u * 0.22, by, u * 0.024, muted);
+            const by = spec_r.y + u * (0.92 + @as(f32, @floatFromInt(bi)) * 0.33);
+            self.drawText(bar_labels[bi], spec_r.x + u * 0.22, by, u * 0.023, muted);
             const bx = spec_r.x + u * 0.92;
             const bw = spec_w - u * 1.15;
-            const bh = u * 0.17;
+            const bh = u * 0.16;
             self.pushQuad2D(bx, by, bw, bh, 0.16, 0.19, 0.25, 0.95);
             const fill = (@as(f32, @floatFromInt(bar_vals[bi])) / 100.0) * bw;
             self.pushQuad2D(bx, by, fill, bh, bar_cols[bi][0], bar_cols[bi][1], bar_cols[bi][2], 1.0);
         }
 
-        // Big Crimson PLAY / DRIFT button (bottom-right)
+        // Touge Mini-Map preview right below Car Specs on Garage Screen!
+        const mm_r = Rect{ .x = spec_r.x + u * 0.9, .y = spec_r.y + spec_h + u * 0.22, .w = spec_w - u * 0.9, .h = u * 2.15 };
+        self.drawMiniMap(gs, mm_r);
+        self.drawText("MT. HARUNA MAP", mm_r.x + u * 0.14, mm_r.y + u * 0.12, u * 0.020, amber);
+
+        // Big Crimson DRIFT! play button
         self.pushBorderRect(lay.play_rect, 3.0, red, white);
         self.drawTextCentered("DRIFT!", lay.play_rect.cx(), lay.play_rect.cy(), u * 0.072, white);
 
-        // Flush solid HUD shapes first, then draw our textured I WANNA DRIFT mock logo!
         self.hudFlush(gs, false);
         self.pushQuad2D(logo_x, logo_y, logo_size, logo_size, 1, 1, 1, 1);
         self.hudFlush(gs, true);
@@ -634,7 +703,7 @@ pub const Renderer = struct {
         const dark = [4]f32{ 0.06, 0.08, 0.13, 0.76 };
         const dim_bd = [4]f32{ 0.35, 0.42, 0.54, 0.85 };
 
-        // 1. TOP-LEFT QUICK TOGGLES (AUTO/MANUAL & STEERING STYLE)
+        // 1. TOP-LEFT QUICK TOGGLES
         const is_man = car.tx_mode == .manual;
         self.pushBorderRect(lay.tx_toggle_rect, 2.0, if (is_man) [4]f32{ 0.34, 0.07, 0.14, 0.88 } else dark, if (is_man) red else cyan);
         self.drawTextCentered(
@@ -655,7 +724,7 @@ pub const Renderer = struct {
             white,
         );
 
-        // 2. TOP-RIGHT QUICK BUTTONS (CAM, RESET, GARAGE)
+        // 2. TOP-RIGHT QUICK BUTTONS + LIVE MOUNT HARUNA MINI-MAP!
         const cam_label = switch (gs.cam_mode) {
             .drift_cam => "CAM:DRF",
             .chase_cam => "CAM:CHS",
@@ -670,47 +739,63 @@ pub const Renderer = struct {
         self.pushBorderRect(lay.garage_rect, 1.5, dark, red);
         self.drawTextCentered("GARAGE", lay.garage_rect.cx(), lay.garage_rect.cy(), u * 0.025, white);
 
-        // 3. TOP-CENTER DRIFT SCOREBOARD & LIVE ANGLE METER
-        var buf: [48]u8 = undefined;
-        const score_box = Rect{ .x = lay.w * 0.5 - u * 2.5, .y = u * 0.22, .w = u * 5.0, .h = u * 1.05 };
+        // Live Mount Haruna Touge Mini-Map (top-right below buttons!)
+        const mm_w = u * 3.15;
+        const mm_h = u * 1.95;
+        const mm_rect = Rect{
+            .x = lay.garage_rect.x + lay.garage_rect.w - mm_w,
+            .y = lay.garage_rect.y + lay.garage_rect.h + u * 0.18,
+            .w = mm_w,
+            .h = mm_h,
+        };
+        self.drawMiniMap(gs, mm_rect);
+
+        // 3. TOP-CENTER SCOREBOARD, SECTOR & RUN TIMER
+        var buf: [56]u8 = undefined;
+        const score_box = Rect{ .x = lay.w * 0.5 - u * 2.65, .y = u * 0.20, .w = u * 5.3, .h = u * 1.15 };
         self.pushBorderRect(score_box, 1.5, dark, if (car.is_drifting) cyan else dim_bd);
 
-        const tot_txt = std.fmt.bufPrint(&buf, "SCORE {d}", .{gs.total_score}) catch "SCORE 0";
-        self.drawTextCentered(tot_txt, lay.w * 0.5, score_box.y + u * 0.26, u * 0.032, white);
+        const mins: u32 = @intFromFloat(@floor(gs.run_time_sec / 60.0));
+        const secs: u32 = @intFromFloat(@floor(@rem(gs.run_time_sec, 60.0)));
+        const tenths: u32 = @intFromFloat(@floor(@rem(gs.run_time_sec * 10.0, 10.0)));
+        const top_txt = std.fmt.bufPrint(&buf, "SEC {d}/4  {d:0>2}:{d:0>2}.{d}  PTS {d}", .{ gs.current_section, mins, secs, tenths, gs.total_score }) catch "HARUNA";
+        self.drawTextCentered(top_txt, lay.w * 0.5, score_box.y + u * 0.28, u * 0.026, white);
 
         if (gs.combo_score > 1.0 or car.is_drifting) {
             const combo_int: u32 = @intFromFloat(@max(0.0, gs.combo_score));
             const mult_int: u32 = @intFromFloat(@max(1.0, gs.combo_mult));
             const ang_int: i32 = @intFromFloat(@abs(car.drift_angle_deg));
             const c_txt = std.fmt.bufPrint(&buf, "+{d} X{d}  {d} DEG", .{ combo_int, mult_int, ang_int }) catch "DRIFT!";
-            self.drawTextCentered(c_txt, lay.w * 0.5, score_box.y + u * 0.72, u * 0.036, if (ang_int > 32) red else cyan);
+            self.drawTextCentered(c_txt, lay.w * 0.5, score_box.y + u * 0.78, u * 0.036, if (ang_int > 32) red else cyan);
         } else {
-            const best_txt = std.fmt.bufPrint(&buf, "BEST {d}  {s}", .{ gs.best_drift, car.spec.short_name }) catch "READY";
-            self.drawTextCentered(best_txt, lay.w * 0.5, score_box.y + u * 0.72, u * 0.024, [4]f32{ 0.65, 0.72, 0.82, 1.0 });
+            const dir_s = if (gs.direction == .downhill) "DOWNHILL" else "UPHILL";
+            const sub_txt = std.fmt.bufPrint(&buf, "MT. HARUNA {s} // {s}", .{ dir_s, car.spec.short_name }) catch "MT. HARUNA";
+            self.drawTextCentered(sub_txt, lay.w * 0.5, score_box.y + u * 0.78, u * 0.022, amber);
         }
 
-        // Event Pop-up Banner (CLIP ZONE / WALL TAP / GEAR MODE SWITCH)
         if (gs.banner_timer > 0.0) {
             const btxt = switch (gs.banner_kind) {
-                1 => "CLIP ZONE BONUS!",
+                1 => "CLIP ZONE +500!",
                 2 => "WALL TAP +300!",
                 3 => "MANUAL GEAR MODE",
                 4 => "AUTO GEAR MODE",
+                5 => "CHECKPOINT! +1000",
+                6 => "TOUGE FINISH! +3000",
+                7 => "GUTTER TECHNIQUE!",
                 else => "",
             };
             if (btxt.len > 0) {
-                const bcol = if (gs.banner_kind == 2 or gs.banner_kind == 3) red else cyan;
+                const bcol = if (gs.banner_kind == 2 or gs.banner_kind == 3 or gs.banner_kind == 5) red else if (gs.banner_kind == 6 or gs.banner_kind == 7) amber else cyan;
                 self.drawTextCentered(btxt, lay.w * 0.5, score_box.y + score_box.h + u * 0.35, u * 0.040, bcol);
             }
         }
 
-        // 4. BOTTOM-CENTER DIGITAL MOTORSPORT DASH (RPM, BOOST, GEAR, KM/H)
+        // 4. BOTTOM-CENTER DIGITAL MOTORSPORT DASH
         const dash_w = u * 4.7;
         const dash_h = u * 1.48;
         const dash_r = Rect{ .x = lay.w * 0.5 - dash_w * 0.5, .y = lay.h - dash_h - u * 0.28, .w = dash_w, .h = dash_h };
         self.pushBorderRect(dash_r, 2.0, [4]f32{ 0.05, 0.07, 0.11, 0.84 }, dim_bd);
 
-        // Segmented RPM Tachometer Bar (20 crisp LEDs)
         const rpm_norm = math.clamp((car.rpm - car.spec.idle_rpm) / (car.spec.redline_rpm - car.spec.idle_rpm), 0.0, 1.0);
         const segs: usize = 20;
         const seg_area_w = dash_w - u * 0.36;
@@ -731,19 +816,16 @@ pub const Renderer = struct {
             self.pushQuad2D(dash_r.x + u * 0.18 + @as(f32, @floatFromInt(si)) * seg_w, rpm_y, seg_w - 2.0, rpm_h, col[0], col[1], col[2], col[3]);
         }
 
-        // Turbo Boost Bar right below RPM
         const boost_norm = math.clamp(car.boost_bar / @max(car.spec.max_boost_bar, 0.1), 0.0, 1.0);
         const bst_y = rpm_y + rpm_h + u * 0.09;
         self.pushQuad2D(dash_r.x + u * 0.18, bst_y, seg_area_w, u * 0.09, 0.15, 0.18, 0.24, 0.9);
         self.pushQuad2D(dash_r.x + u * 0.18, bst_y, seg_area_w * boost_norm, u * 0.09, 0.96, 0.34, 0.14, 1.0);
 
-        // Large Digital KM/H + Big Gear Badge
         const spd_i: u32 = @intFromFloat(@max(0.0, car.speed_kmh));
         const spd_txt = std.fmt.bufPrint(&buf, "{d}", .{spd_i}) catch "0";
         self.drawText(spd_txt, dash_r.x + u * 0.24, dash_r.y + u * 0.62, u * 0.075, white);
         self.drawText("KMH", dash_r.x + u * 0.26, dash_r.y + u * 1.22, u * 0.022, [4]f32{ 0.62, 0.70, 0.80, 1.0 });
 
-        // Gear Indicator Box
         const gear_box = Rect{ .x = dash_r.x + dash_w - u * 1.32, .y = dash_r.y + u * 0.56, .w = u * 1.12, .h = u * 0.80 };
         self.pushBorderRect(gear_box, 2.0, [4]f32{ 0.10, 0.14, 0.22, 0.95 }, if (car.rev_limiter_active) red else cyan);
         const g_str: []const u8 = switch (car.gear) {
@@ -759,7 +841,7 @@ pub const Renderer = struct {
         self.drawTextCentered(g_str, gear_box.cx(), gear_box.cy() - u * 0.04, u * 0.072, if (car.rev_limiter_active) red else white);
         self.drawTextCentered(if (is_man) "MAN" else "AUTO", gear_box.cx(), gear_box.y + gear_box.h - u * 0.12, u * 0.018, if (is_man) red else cyan);
 
-        // 5. BOTTOM-LEFT STEERING CONTROLS (WHEEL OR LEFT/RIGHT BUTTONS)
+        // 5. BOTTOM-LEFT STEERING CONTROLS
         if (gs.input.steer_style == .wheel) {
             self.drawSteeringWheel(lay.wheel_cx, lay.wheel_cy, lay.wheel_r, car.steer_angle * 2.1, gs.input.wheel_pointer_id != -1);
         } else {
@@ -772,18 +854,15 @@ pub const Renderer = struct {
             self.drawTextCentered(">", lay.steer_right_rect.cx(), lay.steer_right_rect.cy(), u * 0.085, white);
         }
 
-        // 6. BOTTOM-RIGHT PEDALS (GAS, BRAKE, HANDBRAKE) + MANUAL SHIFT PADDLES (+/-)
-        // Gas Pedal
+        // 6. BOTTOM-RIGHT PEDALS & HANDBRAKE + MANUAL PADDLES
         const gas_on = gs.input.ui_gas_pressed;
         self.pushBorderRect(lay.gas_rect, 2.5, if (gas_on) [4]f32{ 0.08, 0.46, 0.34, 0.88 } else dark, if (gas_on) green else dim_bd);
-        // Pedal grip horizontal grooves
         for (0..4) |gi| {
             const gy = lay.gas_rect.y + u * (0.35 + @as(f32, @floatFromInt(gi)) * 0.35);
             self.pushQuad2D(lay.gas_rect.x + u * 0.22, gy, lay.gas_rect.w - u * 0.44, u * 0.08, 0.35, 0.45, 0.52, 0.65);
         }
         self.drawTextCentered("GAS", lay.gas_rect.cx(), lay.gas_rect.y + lay.gas_rect.h - u * 0.35, u * 0.036, if (gas_on) green else white);
 
-        // Brake Pedal
         const brk_on = gs.input.ui_brake_pressed;
         self.pushBorderRect(lay.brake_rect, 2.5, if (brk_on) [4]f32{ 0.52, 0.24, 0.08, 0.88 } else dark, if (brk_on) amber else dim_bd);
         for (0..3) |gi| {
@@ -792,12 +871,10 @@ pub const Renderer = struct {
         }
         self.drawTextCentered("BRK", lay.brake_rect.cx(), lay.brake_rect.y + lay.brake_rect.h - u * 0.32, u * 0.034, if (brk_on) amber else white);
 
-        // Handbrake (E-Brake) Lever Button
         const hb_on = gs.input.ui_hb_pressed;
         self.pushBorderRect(lay.handbrake_rect, 2.5, if (hb_on) [4]f32{ 0.72, 0.10, 0.22, 0.92 } else [4]f32{ 0.22, 0.07, 0.11, 0.80 }, red);
         self.drawTextCentered("E-BRK", lay.handbrake_rect.cx(), lay.handbrake_rect.cy(), u * 0.032, white);
 
-        // Manual Shift Paddles (+ / -) — ONLY shown when MANUAL mode is active!
         if (is_man) {
             const up_hi = gs.input.ui_shift_up_flash > 0.0;
             const dn_hi = gs.input.ui_shift_down_flash > 0.0;
@@ -821,7 +898,6 @@ pub const Renderer = struct {
         const dark_rim = [4]f32{ 0.08, 0.10, 0.15, 0.78 };
         const red_mark = [4]f32{ 0.98, 0.16, 0.30, 1.0 };
 
-        // Outer ring segments
         for (0..segs) |i| {
             const a0 = (@as(f32, @floatFromInt(i)) / fsegs) * math.TAU;
             const a1 = (@as(f32, @floatFromInt(i + 1)) / fsegs) * math.TAU;
@@ -833,7 +909,6 @@ pub const Renderer = struct {
             self.pushLineSeg(x0, y0, x1, y1, radius * 0.08, rim_col);
         }
 
-        // 3 Motorsport Spokes rotating smoothly with steering & counter-steer angle!
         const spoke_angles = [3]f32{ angle, angle + math.PI, angle + math.PI * 0.5 };
         for (spoke_angles) |sa| {
             const sx = cx + @cos(sa) * (radius * 0.92);
@@ -841,7 +916,6 @@ pub const Renderer = struct {
             self.pushLineSeg(cx, cy, sx, sy, radius * 0.14, [4]f32{ 0.22, 0.26, 0.34, 0.88 });
         }
 
-        // Red Top-Center Drift Alignment Stripe (rotates live so you instantly read wheel lock!)
         const top_a = angle - math.PI * 0.5;
         const m0x = cx + @cos(top_a) * (radius * 0.80);
         const m0y = cy + @sin(top_a) * (radius * 0.80);
@@ -849,10 +923,8 @@ pub const Renderer = struct {
         const m1y = cy + @sin(top_a) * (radius * 1.12);
         self.pushLineSeg(m0x, m0y, m1x, m1y, radius * 0.16, red_mark);
 
-        // Center Horn Hub
         const hub = radius * 0.24;
         self.pushQuad2D(cx - hub, cy - hub, hub * 2.0, hub * 2.0, 0.10, 0.12, 0.18, 0.92);
         self.pushQuad2D(cx - hub * 0.5, cy - hub * 0.5, hub, hub, 0.95, 0.16, 0.32, 0.95);
     }
 };
-

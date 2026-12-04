@@ -189,7 +189,16 @@ static int engine_init_display(Engine *eng) {
     if (eng->display == EGL_NO_DISPLAY) return -1;
     if (!eglInitialize(eng->display, NULL, NULL)) return -1;
 
-    const EGLint attribs_888[] = {
+    const EGLint attribs_888_d24[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_NONE
+    };
+    const EGLint attribs_888_d16[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE, 8,
@@ -210,10 +219,12 @@ static int engine_init_display(Engine *eng) {
 
     EGLConfig config = NULL;
     EGLint num_configs = 0;
-    if (!eglChooseConfig(eng->display, attribs_888, &config, 1, &num_configs) || num_configs == 0) {
-        if (!eglChooseConfig(eng->display, attribs_565, &config, 1, &num_configs) || num_configs == 0) {
-            LOGE("eglChooseConfig failed");
-            return -1;
+    if (!eglChooseConfig(eng->display, attribs_888_d24, &config, 1, &num_configs) || num_configs == 0) {
+        if (!eglChooseConfig(eng->display, attribs_888_d16, &config, 1, &num_configs) || num_configs == 0) {
+            if (!eglChooseConfig(eng->display, attribs_565, &config, 1, &num_configs) || num_configs == 0) {
+                LOGE("eglChooseConfig failed");
+                return -1;
+            }
         }
     }
 

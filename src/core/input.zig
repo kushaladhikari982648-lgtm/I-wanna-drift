@@ -68,6 +68,7 @@ pub const HudLayout = struct {
     car_s13_rect: Rect,
     menu_tx_rect: Rect,
     menu_steer_rect: Rect,
+    menu_dir_rect: Rect,
 
     pub fn compute(width: f32, height: f32) HudLayout {
         const w = @max(width, 320.0);
@@ -151,16 +152,17 @@ pub const HudLayout = struct {
         const steer_style_rect = Rect{ .x = tx_toggle_rect.x + tx_toggle_rect.w + u * 0.18, .y = top_y, .w = u * 2.15, .h = top_h };
 
         // Garage / Title Screen UI (left panel for branding & car cards, bottom-right DRIFT button!)
-        const card_w = u * 3.8;
-        const card_h = u * 1.15;
+        const card_w = u * 3.85;
+        const card_h = u * 1.08;
         const card_x = pad + u * 0.2;
-        const car_s15_rect = Rect{ .x = card_x, .y = h * 0.44, .w = card_w, .h = card_h };
-        const car_s13_rect = Rect{ .x = card_x, .y = car_s15_rect.y + card_h + u * 0.25, .w = card_w, .h = card_h };
+        const car_s15_rect = Rect{ .x = card_x, .y = h * 0.40, .w = card_w, .h = card_h };
+        const car_s13_rect = Rect{ .x = card_x, .y = car_s15_rect.y + card_h + u * 0.20, .w = card_w, .h = card_h };
 
         const opt_w = (card_w - u * 0.2) * 0.5;
-        const opt_h = u * 0.78;
-        const menu_tx_rect = Rect{ .x = card_x, .y = car_s13_rect.y + card_h + u * 0.30, .w = opt_w, .h = opt_h };
+        const opt_h = u * 0.72;
+        const menu_tx_rect = Rect{ .x = card_x, .y = car_s13_rect.y + card_h + u * 0.22, .w = opt_w, .h = opt_h };
         const menu_steer_rect = Rect{ .x = card_x + opt_w + u * 0.2, .y = menu_tx_rect.y, .w = opt_w, .h = opt_h };
+        const menu_dir_rect = Rect{ .x = card_x, .y = menu_tx_rect.y + opt_h + u * 0.18, .w = card_w, .h = opt_h };
 
         const play_w = u * 3.9;
         const play_h = u * 1.25;
@@ -194,6 +196,7 @@ pub const HudLayout = struct {
             .car_s13_rect = car_s13_rect,
             .menu_tx_rect = menu_tx_rect,
             .menu_steer_rect = menu_steer_rect,
+            .menu_dir_rect = menu_dir_rect,
         };
     }
 };

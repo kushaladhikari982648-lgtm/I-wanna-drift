@@ -31,14 +31,16 @@ pub const SmokeParticle = struct {
     age: f32 = 0.0,
     life: f32 = 1.0,
     rot_y: f32 = 0.0,
-    is_flame: bool = false, // exhaust backfire pop!
+    is_flame: bool = false,
 };
 
 pub const SkidQuad = struct {
     active: bool = false,
     x0: f32 = 0.0,
+    y0: f32 = 0.0,
     z0: f32 = 0.0,
     x1: f32 = 0.0,
+    y1: f32 = 0.0,
     z1: f32 = 0.0,
     rx: f32 = 0.0,
     rz: f32 = 0.0,
@@ -46,12 +48,12 @@ pub const SkidQuad = struct {
 };
 
 pub const AudioParams = extern struct {
-    rpm_norm: f32 = 0.0, // 0..1
+    rpm_norm: f32 = 0.0,
     throttle: f32 = 0.0,
-    boost: f32 = 0.0, // 0..1
-    tire_screech: f32 = 0.0, // 0..1
-    backfire: f32 = 0.0, // >0 pop
-    active: f32 = 0.0, // 1 when driving
+    boost: f32 = 0.0,
+    tire_screech: f32 = 0.0,
+    backfire: f32 = 0.0,
+    active: f32 = 0.0,
 };
 
 pub const MAX_SMOKE: usize = 96;
@@ -60,6 +62,7 @@ pub const MAX_SKIDS: usize = 240;
 pub const GameState = struct {
     mode: GameMode = .garage,
     selected_car: cars.CarId = .s15_vipera,
+    direction: track_mod.TougeDirection = .downhill,
     cam_mode: CameraMode = .drift_cam,
 
     track: track_mod.Track = undefined,
@@ -77,6 +80,12 @@ pub const GameState = struct {
     garage_orbit: f32 = 0.55,
     time_sec: f32 = 0.0,
 
+    // Touge run progress (4 sections, 3 checkpoints)
+    current_section: u8 = 1, // 1..4
+    run_time_sec: f32 = 0.0,
+    run_finished: bool = false,
+    cp_passed: [3]bool = .{ false, false, false },
+
     // Drift scoring & feedback
     total_score: u32 = 0,
     best_drift: u32 = 0,
@@ -84,9 +93,9 @@ pub const GameState = struct {
     combo_mult: f32 = 1.0,
     combo_timer: f32 = 0.0,
     drift_streak_sec: f32 = 0.0,
-    clip_cooldowns: [5]f32 = .{ 0, 0, 0, 0, 0 },
+    clip_cooldowns: [8]f32 = @splat(0.0),
     banner_timer: f32 = 0.0,
-    banner_kind: u8 = 0, // 1=CLIP BONUS, 2=WALL TAP, 3=MANUAL MODE, 4=AUTO MODE
+    banner_kind: u8 = 0, // 1=CLIP BONUS, 2=WALL TAP, 3=MANUAL MODE, 4=AUTO MODE, 5=CHECKPOINT, 6=FINISH, 7=GUTTER RUN
 
     // Particles & skidmarks (fixed ring buffers -> ZERO heap alloc!)
     smoke: [MAX_SMOKE]SmokeParticle = @splat(.{}),
@@ -98,14 +107,15 @@ pub const GameState = struct {
     has_prev_rear: bool = false,
     prev_rl: Vec2 = Vec2.init(0, 0),
     prev_rr: Vec2 = Vec2.init(0, 0),
+    prev_y: f32 = 0.0,
 
     rng_state: u32 = 0x1357_9BDF,
 
     pub fn init(self: *GameState, width: f32, height: f32) void {
         self.* = .{};
         self.track = track_mod.Track.init();
-        const sp = self.track.startPose();
-        self.car = physics.CarPhysics.init(.s15_vipera, sp.x, sp.z, sp.yaw, .auto);
+        const sp = self.track.startPose(self.direction);
+        self.car = physics.CarPhysics.init(.s15_vipera, sp.x, sp.y, sp.z, sp.yaw, sp.seg, .auto);
         self.cam_yaw_smooth = sp.yaw;
         self.resize(width, height);
         self.updateCamera(1.0);
@@ -118,7 +128,6 @@ pub const GameState = struct {
     }
 
     fn rand01(self: *GameState) f32 {
-        // Xorshift32: ultra-fast, zero dependencies
         var x = self.rng_state;
         x ^= x << 13;
         x ^= x >> 17;
@@ -129,26 +138,41 @@ pub const GameState = struct {
 
     pub fn selectCar(self: *GameState, car_id: cars.CarId) void {
         self.selected_car = car_id;
-        const sp = self.track.startPose();
-        self.car.setCar(car_id, sp.x, sp.z, sp.yaw);
+        const sp = self.track.startPose(self.direction);
+        self.car.setCar(car_id, sp.x, sp.y, sp.z, sp.yaw, sp.seg);
         self.clearEffects();
+    }
+
+    pub fn toggleDirection(self: *GameState) void {
+        self.direction = if (self.direction == .downhill) .uphill else .downhill;
+        const sp = self.track.startPose(self.direction);
+        self.car.setCar(self.selected_car, sp.x, sp.y, sp.z, sp.yaw, sp.seg);
+        self.cam_yaw_smooth = sp.yaw;
+        self.clearEffects();
+        self.updateCamera(1.0);
     }
 
     pub fn startDriving(self: *GameState) void {
         self.mode = .driving;
-        const sp = self.track.startPose();
-        self.car.setCar(self.selected_car, sp.x, sp.z, sp.yaw);
+        const sp = self.track.startPose(self.direction);
+        self.car.setCar(self.selected_car, sp.x, sp.y, sp.z, sp.yaw, sp.seg);
         self.cam_yaw_smooth = sp.yaw;
         self.combo_score = 0.0;
         self.combo_mult = 1.0;
         self.combo_timer = 0.0;
+        self.run_time_sec = 0.0;
+        self.run_finished = false;
+        self.current_section = if (self.direction == .downhill) 1 else 4;
+        self.cp_passed = .{ false, false, false };
         self.clearEffects();
+        self.updateCamera(1.0);
     }
 
     pub fn resetCar(self: *GameState) void {
-        const tq = self.track.query(self.car.x, self.car.z);
-        const yaw = std.math.atan2(tq.tangent.x, tq.tangent.y);
-        self.car.resetToPose(tq.center.x, tq.center.y, yaw);
+        const tq = self.track.queryNear(self.car.x, self.car.z, self.car.track_seg_hint);
+        const dir_sign: f32 = if (self.direction == .downhill) 1.0 else -1.0;
+        const yaw = std.math.atan2(tq.tangent.x * dir_sign, tq.tangent.y * dir_sign);
+        self.car.resetToPose(tq.center.x, tq.elevation, tq.center.y, yaw, tq.segment_idx);
         self.cam_yaw_smooth = yaw;
         self.combo_score = 0.0;
         self.combo_mult = 1.0;
@@ -180,7 +204,6 @@ pub const GameState = struct {
 
     fn stepGarage(self: *GameState, dt: f32) void {
         self.garage_orbit = @rem(self.garage_orbit + dt * 0.42, math.TAU);
-        // Subtle idle rev & front wheel display pose in garage
         self.car.steer_angle = @sin(self.time_sec * 0.65) * 0.38;
         self.car.rpm = self.car.spec.idle_rpm + @sin(self.time_sec * 3.1) * 85.0;
 
@@ -196,17 +219,19 @@ pub const GameState = struct {
         if (self.input.checkTap(self.layout.menu_steer_rect) or self.input.keys.toggle_steer_edge) {
             self.input.steer_style = if (self.input.steer_style == .wheel) .buttons else .wheel;
         }
+        if (self.input.checkTap(self.layout.menu_dir_rect)) {
+            self.toggleDirection();
+        }
         if (self.input.checkTap(self.layout.play_rect) or self.input.keys.toggle_menu_edge) {
             self.startDriving();
         }
     }
 
     fn stepDriving(self: *GameState, dt: f32) void {
-        // Check top HUD buttons
         if (self.input.checkTap(self.layout.garage_rect) or self.input.keys.toggle_menu_edge) {
             self.mode = .garage;
-            const sp = self.track.startPose();
-            self.car.resetToPose(sp.x, sp.z, sp.yaw);
+            const sp = self.track.startPose(self.direction);
+            self.car.resetToPose(sp.x, sp.y, sp.z, sp.yaw, sp.seg);
             self.clearEffects();
             return;
         }
@@ -229,7 +254,12 @@ pub const GameState = struct {
         const ctrl = self.input.buildDrivingInput(dt, self.layout, self.car.tx_mode);
         self.car.step(dt, ctrl, &self.track);
 
-        // Drift Scoring, Combo Multiplier, Clipping Zones & Wall Tap Bonus!
+        if (!self.run_finished) {
+            self.run_time_sec += dt;
+            self.updateTougeProgress();
+        }
+
+        // Drift Scoring, Combo Multiplier, Clipping Zones, Gutter Run & Wall Tap Bonus!
         for (&self.clip_cooldowns) |*cd| cd.* = @max(0.0, cd.* - dt);
 
         if (self.car.is_drifting) {
@@ -239,15 +269,20 @@ pub const GameState = struct {
 
             const angle_factor = math.clamp(@abs(self.car.drift_angle_deg) / 35.0, 0.35, 2.0);
             const speed_factor = math.clamp(self.car.speed_kmh / 65.0, 0.3, 2.2);
-            self.combo_score += 220.0 * angle_factor * speed_factor * self.combo_mult * dt;
+            const gutter_mult: f32 = if (self.car.in_gutter) 1.35 else 1.0;
+            self.combo_score += 220.0 * angle_factor * speed_factor * self.combo_mult * gutter_mult * dt;
 
-            // Check 5 clipping zones
+            if (self.car.in_gutter and @abs(self.car.drift_angle_deg) > 18.0 and self.banner_timer <= 0.0) {
+                self.banner_kind = 7;
+                self.banner_timer = 0.9;
+            }
+
             const cpos = Vec2.init(self.car.x, self.car.z);
             for (0..self.track.clip_zones.len) |ci| {
                 if (self.clip_cooldowns[ci] <= 0.0) {
                     const zp = self.track.clipZoneWorldPos(ci);
-                    if (cpos.sub(zp).len() < self.track.clip_zones[ci].radius) {
-                        self.clip_cooldowns[ci] = 6.0;
+                    if (cpos.sub(zp.pos).len() < self.track.clip_zones[ci].radius) {
+                        self.clip_cooldowns[ci] = 8.0;
                         self.combo_score += 500.0 * self.combo_mult;
                         self.banner_kind = 1;
                         self.banner_timer = 1.25;
@@ -255,7 +290,6 @@ pub const GameState = struct {
                 }
             }
 
-            // Wall tap bonus (scraping wall gently while maintaining >22 deg drift!)
             if (self.car.wall_scrape > 0.20 and @abs(self.car.drift_angle_deg) > 22.0 and self.banner_timer <= 0.0) {
                 self.combo_score += 300.0 * self.combo_mult;
                 self.banner_kind = 2;
@@ -273,8 +307,45 @@ pub const GameState = struct {
             }
         }
 
-        // Emit geometric low-poly tire smoke & asphalt skidmarks from rear wheels!
         self.emitDriftEffects(dt);
+    }
+
+    fn updateTougeProgress(self: *GameState) void {
+        const seg = self.car.track_seg_hint;
+        const cps = self.track.checkpoints;
+
+        if (seg < cps[0]) {
+            self.current_section = 1;
+        } else if (seg < cps[1]) {
+            self.current_section = 2;
+        } else if (seg < cps[2]) {
+            self.current_section = 3;
+        } else {
+            self.current_section = 4;
+        }
+
+        for (0..3) |i| {
+            if (!self.cp_passed[i]) {
+                const passed = if (self.direction == .downhill) seg >= cps[i] else seg <= cps[i];
+                if (passed) {
+                    self.cp_passed[i] = true;
+                    self.total_score += 1000;
+                    self.banner_kind = 5;
+                    self.banner_timer = 1.6;
+                }
+            }
+        }
+
+        const finished = if (self.direction == .downhill)
+            seg >= track_mod.TRACK_SAMPLES - 16
+        else
+            seg <= 10;
+        if (finished and self.cp_passed[0] and self.cp_passed[1] and self.cp_passed[2]) {
+            self.run_finished = true;
+            self.total_score += 3000;
+            self.banner_kind = 6;
+            self.banner_timer = 3.5;
+        }
     }
 
     fn emitDriftEffects(self: *GameState, dt: f32) void {
@@ -289,7 +360,6 @@ pub const GameState = struct {
         const rl = rear_center.sub(right.scale(hw));
         const rr = rear_center.add(right.scale(hw));
 
-        // 1. Tire Smoke puffs
         if (self.car.rear_slip > 0.22 and self.car.speed_ms > 2.2) {
             const rate = 14.0 + self.car.rear_slip * 28.0;
             self.smoke_emit_acc += dt * rate;
@@ -298,7 +368,7 @@ pub const GameState = struct {
                 const wheel_pos = if ((self.smoke_head % 2) == 0) rl else rr;
                 self.spawnSmoke(
                     wheel_pos.x + (self.rand01() - 0.5) * 0.25,
-                    0.26,
+                    self.car.y + 0.28,
                     wheel_pos.y + (self.rand01() - 0.5) * 0.25,
                     self.car.vx * 0.18 + (self.rand01() - 0.5) * 1.4,
                     0.9 + self.rand01() * 1.1,
@@ -310,12 +380,11 @@ pub const GameState = struct {
             }
         }
 
-        // 2. Exhaust backfire flames!
         if (self.car.backfire_timer > 0.02) {
             const exh = Vec2.init(self.car.x, self.car.z).sub(fwd.scale(2.26)).add(right.scale(0.42));
             self.spawnSmoke(
                 exh.x,
-                0.24,
+                self.car.y + 0.24,
                 exh.y,
                 -fwd.x * 4.0 + self.car.vx * 0.5,
                 0.15,
@@ -326,19 +395,20 @@ pub const GameState = struct {
             );
         }
 
-        // 3. Persistent rubber skidmarks on asphalt
         if (self.car.rear_slip > 0.26 and self.car.speed_ms > 2.5 and !self.car.off_track) {
             if (self.has_prev_rear) {
                 const dist_l = rl.sub(self.prev_rl).len();
                 if (dist_l > 0.35 and dist_l < 6.0) {
-                    self.pushSkid(self.prev_rl, rl, right, self.car.rear_slip);
-                    self.pushSkid(self.prev_rr, rr, right, self.car.rear_slip);
+                    self.pushSkid(self.prev_rl, self.prev_y, rl, self.car.y, right, self.car.rear_slip);
+                    self.pushSkid(self.prev_rr, self.prev_y, rr, self.car.y, right, self.car.rear_slip);
                     self.prev_rl = rl;
                     self.prev_rr = rr;
+                    self.prev_y = self.car.y;
                 }
             } else {
                 self.prev_rl = rl;
                 self.prev_rr = rr;
+                self.prev_y = self.car.y;
                 self.has_prev_rear = true;
             }
         } else {
@@ -364,12 +434,14 @@ pub const GameState = struct {
         self.smoke_head = (self.smoke_head + 1) % MAX_SMOKE;
     }
 
-    fn pushSkid(self: *GameState, a: Vec2, b: Vec2, right: Vec2, slip: f32) void {
+    fn pushSkid(self: *GameState, a: Vec2, y0: f32, b: Vec2, y1: f32, right: Vec2, slip: f32) void {
         self.skids[self.skid_head] = .{
             .active = true,
             .x0 = a.x,
+            .y0 = y0,
             .z0 = a.y,
             .x1 = b.x,
+            .y1 = y1,
             .z1 = b.y,
             .rx = right.x * 0.14,
             .rz = right.y * 0.14,
@@ -400,16 +472,14 @@ pub const GameState = struct {
 
     fn updateCamera(self: *GameState, dt: f32) void {
         if (self.mode == .garage) {
-            // Cinematic FR-Legends-style low orbit showcase around the car!
-            // Offset target slightly to the left of car so car sits cleanly in right 60% beside menu panel
             const dist: f32 = 6.2;
             const ang = self.car.yaw + 0.55 + @sin(self.garage_orbit) * 0.85;
             const eye = Vec3.init(
                 self.car.x + @sin(ang) * dist,
-                1.85,
+                self.car.y + 1.85,
                 self.car.z + @cos(ang) * dist,
             );
-            const look = Vec3.init(self.car.x - @cos(ang) * 0.95, 0.85, self.car.z + @sin(ang) * 0.95);
+            const look = Vec3.init(self.car.x - @cos(ang) * 0.95, self.car.y + 0.85, self.car.z + @sin(ang) * 0.95);
             self.cam_pos = eye;
             self.cam_target = look;
             return;
@@ -420,20 +490,18 @@ pub const GameState = struct {
 
         switch (self.cam_mode) {
             .hood_cam => {
-                // First-person hood cam with subtle drift lookahead
                 self.cam_pos = Vec3.init(
                     self.car.x + sy * 0.35,
-                    1.42,
+                    self.car.y + 1.42,
                     self.car.z + cy * 0.35,
                 );
                 self.cam_target = Vec3.init(
                     self.car.x + sy * 14.0 + self.car.vx * 0.12,
-                    1.05,
+                    self.car.y + 1.05 + @sin(self.car.road_pitch) * 10.0,
                     self.car.z + cy * 14.0 + self.car.vz * 0.12,
                 );
             },
             .chase_cam, .drift_cam => {
-                // Signature FR-Legends dynamic drift camera: blends car heading & travel vector!
                 var target_yaw = self.car.yaw;
                 if (self.cam_mode == .drift_cam and self.car.speed_ms > 4.0 and self.car.v_lon > 1.0) {
                     const vel_yaw = std.math.atan2(self.car.vx, self.car.vz);
@@ -446,16 +514,16 @@ pub const GameState = struct {
                 self.cam_yaw_smooth = math.wrapAngle(self.cam_yaw_smooth + yaw_diff * math.clamp(follow_speed * dt, 0.0, 1.0));
 
                 const dist: f32 = if (self.cam_mode == .drift_cam) 7.4 else 6.1;
-                const height: f32 = if (self.cam_mode == .drift_cam) 2.85 else 2.25;
+                const height: f32 = if (self.cam_mode == .drift_cam) 2.95 else 2.35;
                 const desired = Vec3.init(
                     self.car.x - @sin(self.cam_yaw_smooth) * dist,
-                    height,
+                    self.car.y + height - @sin(self.car.road_pitch) * 3.0,
                     self.car.z - @cos(self.cam_yaw_smooth) * dist,
                 );
                 const look = Vec3.init(
-                    self.car.x + sy * 1.9,
-                    0.95,
-                    self.car.z + cy * 1.9,
+                    self.car.x + sy * 2.2,
+                    self.car.y + 0.95 + @sin(self.car.road_pitch) * 2.5,
+                    self.car.z + cy * 2.2,
                 );
 
                 if (dt >= 0.99) {
