@@ -55,7 +55,8 @@ Running at a deterministic **240 Hz fixed substep** (4 substeps per 60 FPS frame
 - **Steering (Bottom-Left)**: Switch live between **Interactive Virtual Steering Wheel** (with rotating red alignment marker) and **Left / Right (`<` / `>`) Touch Buttons** via `STR:WHEEL / STR:BTNS`.
 - **Pedals (Bottom-Right)**: **GAS** pedal, **BRK** (Brake / Reverse) pedal, and crimson **E-BRK** (Hydraulic Handbrake) lever.
 - **Gearbox**: Tap **`GEAR:AUTO / GEAR:MANUAL`** anytime in Garage or while driving. In `MANUAL` mode, **`+ UP`** and **`- DN`** shift paddles appear right above the pedals.
-- **Quick HUD**: `CAM` (Drift Follow / Tight Chase / Hood Cam), `RESET`, and `GARAGE`.
+- **Settings (`SETTINGS` in Garage / `SET` in HUD)**: Interactive sliders for **Steering Sensitivity (`0.40x`–`2.00x`)** and **Camera FOV (`45°`–`85°` with live 3D preview)**, plus quick `GEAR` / `STEER` toggles and `RESET`.
+- **Quick HUD**: `CAM` (Drift Follow / Tight Chase / Hood Cam), `RESET`, `SET`, and `GARAGE`.
 
 ### Desktop Keyboard Controls (WebGL Preview)
 - `W` / `Up`: Gas pedal · `S` / `Down`: Brake / Reverse

@@ -28,10 +28,13 @@ const VS_3D =
     \\uniform mat4 uModel;
     \\varying vec3 vNorm;
     \\varying vec3 vCol;
+    \\varying vec3 vWorldPos;
     \\varying float vDist;
     \\void main() {
+    \\    vec4 worldPos = uModel * vec4(aPos, 1.0);
     \\    vec4 clipPos = uMVP * vec4(aPos, 1.0);
     \\    gl_Position = clipPos;
+    \\    vWorldPos = worldPos.xyz;
     \\    vNorm = normalize((uModel * vec4(aNorm, 0.0)).xyz);
     \\    vCol = aCol;
     \\    vDist = clipPos.w;
@@ -42,18 +45,25 @@ const FS_3D =
     \\precision mediump float;
     \\varying vec3 vNorm;
     \\varying vec3 vCol;
+    \\varying vec3 vWorldPos;
     \\varying float vDist;
     \\uniform vec4 uTint;
     \\uniform vec3 uFogCol;
+    \\uniform vec3 uCamPos;
     \\uniform float uUnlit;
     \\void main() {
     \\    vec3 n = normalize(vNorm);
     \\    vec3 sunDir = normalize(vec3(0.45, 0.80, 0.38));
+    \\    vec3 viewDir = normalize(uCamPos - vWorldPos);
     \\    float ndl = dot(n, sunDir);
-    \\    // FR-Legends-inspired crisp stylized 2-tone cel + hemisphere low-poly shading!
-    \\    float cel = smoothstep(-0.08, 0.08, ndl) * 0.42 + smoothstep(0.48, 0.62, ndl) * 0.22;
+    \\    // Smooth FR-Legends stylized 2-tone cel + subtle glossy clearcoat highlight!
+    \\    float cel = smoothstep(-0.14, 0.16, ndl) * 0.40 + smoothstep(0.45, 0.68, ndl) * 0.20;
     \\    float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    \\    vec3 lit = vCol * (0.48 + cel) + vec3(0.05, 0.07, 0.13) * hemi;
+    \\    vec3 halfVec = normalize(sunDir + viewDir);
+    \\    float spec = pow(max(dot(n, halfVec), 0.0), 28.0);
+    \\    float specStep = smoothstep(0.35, 0.55, spec) * 0.22;
+    \\    float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.09;
+    \\    vec3 lit = vCol * (0.48 + cel) + vec3(0.05, 0.08, 0.14) * hemi + vec3(specStep + fres);
     \\    vec3 baseCol = mix(lit, vCol, uUnlit) * uTint.rgb;
     \\    float fog = clamp((vDist - 160.0) / 260.0, 0.0, 0.85);
     \\    vec3 finalCol = mix(baseCol, uFogCol, fog);
@@ -104,11 +114,11 @@ const MAX_HUD_VERTS: usize = 32768;
 const MAX_SKID_VERTS: usize = game_mod.MAX_SKIDS * 6;
 
 // Static scratch buffers (ZERO heap allocation for low-end mobile!)
-var s_track_verts: [98304]Vertex = undefined;
-var s_car_verts: [2048]Vertex = undefined;
-var s_wheel_verts: [512]Vertex = undefined;
+var s_track_verts: [131072]Vertex = undefined;
+var s_car_verts: [8192]Vertex = undefined;
+var s_wheel_verts: [2048]Vertex = undefined;
 var s_brake_verts: [128]Vertex = undefined;
-var s_smoke_verts: [128]Vertex = undefined;
+var s_smoke_verts: [512]Vertex = undefined;
 var s_skid_verts: [MAX_SKID_VERTS]Vertex = undefined;
 var s_hud_verts: [MAX_HUD_VERTS]HudVert = undefined;
 
@@ -122,6 +132,7 @@ pub const Renderer = struct {
     u3_model: i32 = -1,
     u3_tint: i32 = -1,
     u3_fog: i32 = -1,
+    u3_cam_pos: i32 = -1,
     u3_unlit: i32 = -1,
 
     // 2D HUD Shader
@@ -164,6 +175,7 @@ pub const Renderer = struct {
         self.u3_model = gl.getUniformLocation(self.prog3d, "uModel");
         self.u3_tint = gl.getUniformLocation(self.prog3d, "uTint");
         self.u3_fog = gl.getUniformLocation(self.prog3d, "uFogCol");
+        self.u3_cam_pos = gl.getUniformLocation(self.prog3d, "uCamPos");
         self.u3_unlit = gl.getUniformLocation(self.prog3d, "uUnlit");
 
         self.prog2d = gl.createProgram(VS_2D, FS_2D);
@@ -240,9 +252,15 @@ pub const Renderer = struct {
 
         gl.useProgram(self.prog3d);
         gl.uniform3f(self.u3_fog, sky_r, sky_g, sky_b);
+        gl.uniform3f(self.u3_cam_pos, gs.cam_pos.x, gs.cam_pos.y, gs.cam_pos.z);
 
         const aspect = gs.screen_w / @max(gs.screen_h, 1.0);
-        const fov: f32 = if (gs.mode == .garage) 46.0 * math.DEG2RAD else 58.0 * math.DEG2RAD;
+        const speed_fov = if (gs.mode == .driving and !gs.settings_open) math.clamp(gs.car.speed_kmh * 0.04, 0.0, 6.0) else 0.0;
+        const base_fov_deg: f32 = if (gs.mode == .garage and !gs.settings_open)
+            math.clamp(gs.fov_deg - 12.0, 38.0, 74.0)
+        else
+            gs.fov_deg;
+        const fov: f32 = math.clamp(base_fov_deg + speed_fov, 38.0, 92.0) * math.DEG2RAD;
         const proj = Mat4.perspective(fov, aspect, 0.70, 440.0);
         const view = Mat4.lookAt(gs.cam_pos, gs.cam_target, Vec3.init(0, 1, 0));
         const vp = Mat4.mul(proj, view);
@@ -577,6 +595,9 @@ pub const Renderer = struct {
         } else {
             self.buildDrivingHud(gs);
         }
+        if (gs.settings_open) {
+            self.drawSettingsOverlay(gs);
+        }
     }
 
     fn buildGarageHud(self: *Renderer, gs: *const GameState) void {
@@ -681,6 +702,10 @@ pub const Renderer = struct {
         self.drawMiniMap(gs, mm_r);
         self.drawText("MT. HARUNA MAP", mm_r.x + u * 0.14, mm_r.y + u * 0.12, u * 0.020, amber);
 
+        // Settings button next to DRIFT! play button
+        self.pushBorderRect(lay.menu_settings_rect, 2.0, dark_bg, cyan);
+        self.drawTextCentered("SETTINGS", lay.menu_settings_rect.cx(), lay.menu_settings_rect.cy(), u * 0.032, white);
+
         // Big Crimson DRIFT! play button
         self.pushBorderRect(lay.play_rect, 3.0, red, white);
         self.drawTextCentered("DRIFT!", lay.play_rect.cx(), lay.play_rect.cy(), u * 0.072, white);
@@ -735,6 +760,9 @@ pub const Renderer = struct {
 
         self.pushBorderRect(lay.reset_rect, 1.5, dark, dim_bd);
         self.drawTextCentered("RESET", lay.reset_rect.cx(), lay.reset_rect.cy(), u * 0.025, amber);
+
+        self.pushBorderRect(lay.settings_btn_rect, 1.5, dark, cyan);
+        self.drawTextCentered("SET", lay.settings_btn_rect.cx(), lay.settings_btn_rect.cy(), u * 0.025, cyan);
 
         self.pushBorderRect(lay.garage_rect, 1.5, dark, red);
         self.drawTextCentered("GARAGE", lay.garage_rect.cx(), lay.garage_rect.cy(), u * 0.025, white);
@@ -891,8 +919,158 @@ pub const Renderer = struct {
         self.hudFlush(gs, false);
     }
 
+    fn drawSliderWidget(
+        self: *Renderer,
+        rect: Rect,
+        norm_val: f32,
+        default_norm: f32,
+        label: []const u8,
+        value_txt: []const u8,
+        u: f32,
+        active: bool,
+        accent: [4]f32,
+    ) void {
+        const white = [4]f32{ 0.96, 0.97, 0.99, 1.0 };
+        const muted = [4]f32{ 0.66, 0.72, 0.82, 1.0 };
+        const track_bg = [4]f32{ 0.14, 0.18, 0.26, 0.95 };
+
+        // Label on top-left & crisp numeric readout on top-right
+        self.drawText(label, rect.x, rect.y - u * 0.34, u * 0.030, white);
+        const val_w = @as(f32, @floatFromInt(value_txt.len)) * (u * 0.032) * 6.0;
+        self.drawText(value_txt, rect.x + rect.w - val_w, rect.y - u * 0.36, u * 0.032, accent);
+
+        // Slider groove
+        const track_h = u * 0.22;
+        const track_y = rect.cy() - track_h * 0.5;
+        self.pushBorderRect(
+            .{ .x = rect.x, .y = track_y, .w = rect.w, .h = track_h },
+            1.5,
+            track_bg,
+            if (active) accent else [4]f32{ 0.30, 0.37, 0.48, 0.9 },
+        );
+
+        // Filled active bar
+        const clamped = math.clamp(norm_val, 0.0, 1.0);
+        const fill_w = clamped * rect.w;
+        if (fill_w > 1.0) {
+            self.pushQuad2D(rect.x + 1.5, track_y + 1.5, @max(0.0, fill_w - 3.0), track_h - 3.0, accent[0], accent[1], accent[2], 0.92);
+        }
+
+        // Default center tick mark
+        const def_x = rect.x + math.clamp(default_norm, 0.0, 1.0) * rect.w;
+        self.pushQuad2D(def_x - 1.5, track_y - u * 0.09, 3.0, track_h + u * 0.18, muted[0], muted[1], muted[2], 0.65);
+
+        // Chunky finger-friendly glowing thumb handle
+        const knob_w = u * 0.34;
+        const knob_h = u * 0.62;
+        const knob_x = rect.x + clamped * rect.w - knob_w * 0.5;
+        const knob_y = rect.cy() - knob_h * 0.5;
+        self.pushBorderRect(
+            .{ .x = knob_x, .y = knob_y, .w = knob_w, .h = knob_h },
+            2.0,
+            if (active) accent else white,
+            if (active) white else accent,
+        );
+    }
+
+    fn drawSettingsOverlay(self: *Renderer, gs: *const GameState) void {
+        const lay = gs.layout;
+        const u = @min(lay.w / 16.0, lay.h / 9.0);
+        const cyan = [4]f32{ 0.08, 0.85, 0.96, 1.0 };
+        const red = [4]f32{ 0.96, 0.18, 0.32, 1.0 };
+        const amber = [4]f32{ 0.98, 0.74, 0.16, 1.0 };
+        const white = [4]f32{ 0.96, 0.97, 0.99, 1.0 };
+        const muted = [4]f32{ 0.64, 0.72, 0.82, 1.0 };
+        const btn_bg = [4]f32{ 0.10, 0.14, 0.22, 0.94 };
+
+        self.hudReset();
+
+        // Translucent backdrop (keeps 3D camera visible behind modal so FOV slider previews live!)
+        self.pushQuad2D(0, 0, lay.w, lay.h, 0.02, 0.04, 0.08, 0.52);
+
+        // Modal Panel
+        const p = lay.settings_panel_rect;
+        self.pushBorderRect(p, 2.5, [4]f32{ 0.05, 0.07, 0.12, 0.92 }, cyan);
+
+        // Header bar
+        self.pushQuad2D(p.x + 2.5, p.y + 2.5, p.w - 5.0, u * 0.84, 0.08, 0.13, 0.21, 0.96);
+        self.drawTextCentered("SETTINGS", p.cx(), p.y + u * 0.44, u * 0.044, cyan);
+
+        // 1. Steering Sensitivity Slider (0.40x .. 2.00x, default 1.00x)
+        var sbuf: [24]u8 = undefined;
+        const sens_cents: u32 = @intFromFloat(@round(gs.steer_sensitivity * 100.0));
+        const sens_whole = sens_cents / 100;
+        const sens_frac = sens_cents % 100;
+        const sens_txt = std.fmt.bufPrint(&sbuf, "{d}.{d:0>2}X", .{ sens_whole, sens_frac }) catch "1.00X";
+        const sens_norm = (gs.steer_sensitivity - game_mod.SENS_MIN) / (game_mod.SENS_MAX - game_mod.SENS_MIN);
+        const sens_def = (1.00 - game_mod.SENS_MIN) / (game_mod.SENS_MAX - game_mod.SENS_MIN);
+        self.drawSliderWidget(
+            lay.sens_slider_rect,
+            sens_norm,
+            sens_def,
+            "STEER SENSITIVITY",
+            sens_txt,
+            u,
+            gs.input.active_slider == 1,
+            cyan,
+        );
+
+        // 2. Camera FOV Slider (45 DEG .. 85 DEG, default 60 DEG)
+        var fbuf: [24]u8 = undefined;
+        const fov_i: u32 = @intFromFloat(@round(gs.fov_deg));
+        const fov_txt = std.fmt.bufPrint(&fbuf, "{d} DEG", .{fov_i}) catch "60 DEG";
+        const fov_norm = (gs.fov_deg - game_mod.FOV_MIN) / (game_mod.FOV_MAX - game_mod.FOV_MIN);
+        const fov_def = (60.0 - game_mod.FOV_MIN) / (game_mod.FOV_MAX - game_mod.FOV_MIN);
+        self.drawSliderWidget(
+            lay.fov_slider_rect,
+            fov_norm,
+            fov_def,
+            "CAMERA FOV",
+            fov_txt,
+            u,
+            gs.input.active_slider == 2,
+            amber,
+        );
+
+        // 3. Quick Gear Mode & Steering Style Toggles
+        const is_man = gs.car.tx_mode == .manual;
+        self.pushBorderRect(lay.set_tx_rect, 2.0, btn_bg, if (is_man) red else cyan);
+        self.drawTextCentered(
+            if (is_man) "GEAR: MANUAL" else "GEAR: AUTO",
+            lay.set_tx_rect.cx(),
+            lay.set_tx_rect.cy(),
+            u * 0.028,
+            if (is_man) red else cyan,
+        );
+
+        const is_whl = gs.input.steer_style == .wheel;
+        self.pushBorderRect(lay.set_steer_rect, 2.0, btn_bg, cyan);
+        self.drawTextCentered(
+            if (is_whl) "STEER: WHEEL" else "STEER: BTNS",
+            lay.set_steer_rect.cx(),
+            lay.set_steer_rect.cy(),
+            u * 0.028,
+            white,
+        );
+
+        // 4. Footer: Reset Defaults + Done/Resume
+        self.pushBorderRect(lay.set_reset_rect, 2.0, btn_bg, muted);
+        self.drawTextCentered("RESET", lay.set_reset_rect.cx(), lay.set_reset_rect.cy(), u * 0.032, amber);
+
+        self.pushBorderRect(lay.set_close_rect, 2.5, [4]f32{ 0.06, 0.44, 0.56, 0.96 }, white);
+        self.drawTextCentered(
+            if (gs.mode == .driving) "RESUME" else "DONE",
+            lay.set_close_rect.cx(),
+            lay.set_close_rect.cy(),
+            u * 0.036,
+            white,
+        );
+
+        self.hudFlush(gs, false);
+    }
+
     fn drawSteeringWheel(self: *Renderer, cx: f32, cy: f32, radius: f32, angle: f32, active: bool) void {
-        const segs: usize = 24;
+        const segs: usize = 36;
         const fsegs: f32 = @floatFromInt(segs);
         const rim_col = if (active) [4]f32{ 0.12, 0.82, 0.96, 0.92 } else [4]f32{ 0.80, 0.85, 0.92, 0.72 };
         const dark_rim = [4]f32{ 0.08, 0.10, 0.15, 0.78 };

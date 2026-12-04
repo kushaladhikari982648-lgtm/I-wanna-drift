@@ -60,15 +60,26 @@ pub const HudLayout = struct {
     steer_style_rect: Rect,
     cam_rect: Rect,
     reset_rect: Rect,
+    settings_btn_rect: Rect,
     garage_rect: Rect,
 
     // Garage / Title Screen buttons
     play_rect: Rect,
+    menu_settings_rect: Rect,
     car_s15_rect: Rect,
     car_s13_rect: Rect,
     menu_tx_rect: Rect,
     menu_steer_rect: Rect,
     menu_dir_rect: Rect,
+
+    // Settings Modal Panel & Interactive Sliders
+    settings_panel_rect: Rect,
+    sens_slider_rect: Rect,
+    fov_slider_rect: Rect,
+    set_tx_rect: Rect,
+    set_steer_rect: Rect,
+    set_reset_rect: Rect,
+    set_close_rect: Rect,
 
     pub fn compute(width: f32, height: f32) HudLayout {
         const w = @max(width, 320.0);
@@ -143,15 +154,16 @@ pub const HudLayout = struct {
         // Top-right HUD quick toggles
         const top_h = u * 0.68;
         const top_y = pad * 0.7;
-        const garage_rect = Rect{ .x = w - pad - u * 1.55, .y = top_y, .w = u * 1.55, .h = top_h };
-        const reset_rect = Rect{ .x = garage_rect.x - u * 1.35 - u * 0.18, .y = top_y, .w = u * 1.35, .h = top_h };
-        const cam_rect = Rect{ .x = reset_rect.x - u * 1.35 - u * 0.18, .y = top_y, .w = u * 1.35, .h = top_h };
+        const garage_rect = Rect{ .x = w - pad - u * 1.45, .y = top_y, .w = u * 1.45, .h = top_h };
+        const settings_btn_rect = Rect{ .x = garage_rect.x - u * 1.15 - u * 0.14, .y = top_y, .w = u * 1.15, .h = top_h };
+        const reset_rect = Rect{ .x = settings_btn_rect.x - u * 1.25 - u * 0.14, .y = top_y, .w = u * 1.25, .h = top_h };
+        const cam_rect = Rect{ .x = reset_rect.x - u * 1.32 - u * 0.14, .y = top_y, .w = u * 1.32, .h = top_h };
 
         // Top-left gear & steer mode toggles
         const tx_toggle_rect = Rect{ .x = pad, .y = top_y, .w = u * 2.15, .h = top_h };
         const steer_style_rect = Rect{ .x = tx_toggle_rect.x + tx_toggle_rect.w + u * 0.18, .y = top_y, .w = u * 2.15, .h = top_h };
 
-        // Garage / Title Screen UI (left panel for branding & car cards, bottom-right DRIFT button!)
+        // Garage / Title Screen UI (left panel for branding & car cards, bottom-right DRIFT + SETTINGS!)
         const card_w = u * 3.85;
         const card_h = u * 1.08;
         const card_x = pad + u * 0.2;
@@ -172,6 +184,33 @@ pub const HudLayout = struct {
             .w = play_w,
             .h = play_h,
         };
+        const menu_settings_rect = Rect{
+            .x = play_rect.x - u * 2.45 - u * 0.25,
+            .y = play_rect.y + (play_h - u * 0.92) * 0.5,
+            .w = u * 2.45,
+            .h = u * 0.92,
+        };
+
+        // Centered Settings Modal Panel (wide finger-friendly sliders!)
+        const sp_w = u * 8.4;
+        const sp_h = u * 6.3;
+        const sp_x = (w - sp_w) * 0.5;
+        const sp_y = (h - sp_h) * 0.5;
+        const settings_panel_rect = Rect{ .x = sp_x, .y = sp_y, .w = sp_w, .h = sp_h };
+
+        const sl_pad = u * 0.65;
+        const sl_w = sp_w - sl_pad * 2.0;
+        const sl_h = u * 0.78;
+        const sens_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 1.48, .w = sl_w, .h = sl_h };
+        const fov_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 2.86, .w = sl_w, .h = sl_h };
+
+        const set_btn_w = (sl_w - u * 0.35) * 0.5;
+        const set_btn_h = u * 0.78;
+        const set_tx_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 4.02, .w = set_btn_w, .h = set_btn_h };
+        const set_steer_rect = Rect{ .x = sp_x + sl_pad + set_btn_w + u * 0.35, .y = set_tx_rect.y, .w = set_btn_w, .h = set_btn_h };
+
+        const set_reset_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + sp_h - u * 1.12, .w = u * 2.55, .h = u * 0.82 };
+        const set_close_rect = Rect{ .x = sp_x + sp_w - sl_pad - u * 3.10, .y = set_reset_rect.y, .w = u * 3.10, .h = u * 0.82 };
 
         return .{
             .w = w,
@@ -190,13 +229,22 @@ pub const HudLayout = struct {
             .steer_style_rect = steer_style_rect,
             .cam_rect = cam_rect,
             .reset_rect = reset_rect,
+            .settings_btn_rect = settings_btn_rect,
             .garage_rect = garage_rect,
             .play_rect = play_rect,
+            .menu_settings_rect = menu_settings_rect,
             .car_s15_rect = car_s15_rect,
             .car_s13_rect = car_s13_rect,
             .menu_tx_rect = menu_tx_rect,
             .menu_steer_rect = menu_steer_rect,
             .menu_dir_rect = menu_dir_rect,
+            .settings_panel_rect = settings_panel_rect,
+            .sens_slider_rect = sens_slider_rect,
+            .fov_slider_rect = fov_slider_rect,
+            .set_tx_rect = set_tx_rect,
+            .set_steer_rect = set_steer_rect,
+            .set_reset_rect = set_reset_rect,
+            .set_close_rect = set_close_rect,
         };
     }
 };
@@ -229,8 +277,10 @@ pub const InputManager = struct {
     ui_shift_up_flash: f32 = 0.0,
     ui_shift_down_flash: f32 = 0.0,
 
-    // Which touch pointer currently owns the steering wheel
+    // Which touch pointer currently owns the steering wheel or an active settings slider
     wheel_pointer_id: i32 = -1,
+    slider_pointer_id: i32 = -1,
+    active_slider: u8 = 0, // 0=none, 1=sensitivity, 2=fov
 
     pub fn onTouchDown(self: *InputManager, id: i32, x: f32, y: f32) void {
         // Update existing or grab free slot
@@ -278,6 +328,10 @@ pub const InputManager = struct {
                 if (self.wheel_pointer_id == id) {
                     self.wheel_pointer_id = -1;
                 }
+                if (self.slider_pointer_id == id) {
+                    self.slider_pointer_id = -1;
+                    self.active_slider = 0;
+                }
                 return;
             }
         }
@@ -303,11 +357,34 @@ pub const InputManager = struct {
         return false;
     }
 
+    /// Interactive finger/mouse slider drag helper (returns updated normalized 0..1 if dragged).
+    pub fn updateSlider(self: *InputManager, slider_id: u8, rect: Rect) ?f32 {
+        // Generous vertical grab padding so thumbs catch sliders easily on mobile
+        const grab = Rect{
+            .x = rect.x - 14.0,
+            .y = rect.y - 12.0,
+            .w = rect.w + 28.0,
+            .h = rect.h + 24.0,
+        };
+        for (self.touches) |t| {
+            if (!t.active) continue;
+            if (self.active_slider == 0 and t.just_pressed and grab.contains(t.x, t.y)) {
+                self.active_slider = slider_id;
+                self.slider_pointer_id = t.id;
+            }
+            if (self.active_slider == slider_id and self.slider_pointer_id == t.id) {
+                return math.clamp((t.x - rect.x) / @max(rect.w, 1.0), 0.0, 1.0);
+            }
+        }
+        return null;
+    }
+
     pub fn buildDrivingInput(
         self: *InputManager,
         dt: f32,
         layout: HudLayout,
         tx_mode: physics.TransmissionMode,
+        sensitivity: f32,
     ) physics.ControlInput {
         self.ui_shift_up_flash = @max(0.0, self.ui_shift_up_flash - dt);
         self.ui_shift_down_flash = @max(0.0, self.ui_shift_down_flash - dt);
@@ -330,8 +407,8 @@ pub const InputManager = struct {
                     self.wheel_pointer_id = t.id;
                 }
                 if (self.wheel_pointer_id == t.id) {
-                    // Intuitive horizontal drag across the steering wheel + rotary feel
-                    steer_touch = math.clamp(dx / (layout.wheel_r * 0.85), -1.0, 1.0);
+                    // Steering sensitivity scales how quickly wheel drag reaches full lock!
+                    steer_touch = math.clamp((dx / (layout.wheel_r * 0.85)) * sensitivity, -1.0, 1.0);
                     has_steer_touch = true;
                 }
             }
@@ -377,6 +454,7 @@ pub const InputManager = struct {
         if (self.keys.right) steer_kb += 1.0;
 
         out.steer = if (has_steer_touch) math.clamp(steer_touch, -1.0, 1.0) else steer_kb;
+        out.steer_sensitivity = sensitivity;
         out.throttle = if (gas_t or self.keys.gas) 1.0 else 0.0;
         out.brake = if (brake_t or self.keys.brake) 1.0 else 0.0;
         out.handbrake = hb_t or self.keys.handbrake;

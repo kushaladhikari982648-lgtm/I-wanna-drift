@@ -14,6 +14,7 @@ pub const TransmissionMode = enum(u8) {
 
 pub const ControlInput = struct {
     steer: f32 = 0.0, // -1.0 = full LEFT, +1.0 = full RIGHT
+    steer_sensitivity: f32 = 1.0, // 0.40 .. 2.00 user sensitivity slider
     throttle: f32 = 0.0, // 0.0 .. 1.0
     brake: f32 = 0.0, // 0.0 .. 1.0
     handbrake: bool = false,
@@ -280,7 +281,8 @@ pub const CarPhysics = struct {
             target_steer = math.lerp(target_steer, caster_angle, blend);
         }
 
-        const steer_rate = sp.steer_speed * (if (@abs(input.steer) > 0.1) @as(f32, 1.15) else @as(f32, 0.85));
+        const sens = math.clamp(input.steer_sensitivity, 0.35, 2.2);
+        const steer_rate = sp.steer_speed * sens * (if (@abs(input.steer) > 0.1) @as(f32, 1.15) else @as(f32, 0.85));
         self.steer_angle = math.moveTowards(self.steer_angle, target_steer, steer_rate * dt);
 
         // ============================================================

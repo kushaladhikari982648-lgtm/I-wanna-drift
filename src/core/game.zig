@@ -59,8 +59,16 @@ pub const AudioParams = extern struct {
 pub const MAX_SMOKE: usize = 96;
 pub const MAX_SKIDS: usize = 240;
 
+pub const SENS_MIN: f32 = 0.40;
+pub const SENS_MAX: f32 = 2.00;
+pub const FOV_MIN: f32 = 45.0;
+pub const FOV_MAX: f32 = 85.0;
+
 pub const GameState = struct {
     mode: GameMode = .garage,
+    settings_open: bool = false,
+    steer_sensitivity: f32 = 1.00,
+    fov_deg: f32 = 60.0,
     selected_car: cars.CarId = .s15_vipera,
     direction: track_mod.TougeDirection = .downhill,
     cam_mode: CameraMode = .drift_cam,
@@ -191,15 +199,49 @@ pub const GameState = struct {
         self.time_sec += dt;
         self.banner_timer = @max(0.0, self.banner_timer - dt);
 
-        if (self.mode == .garage) {
+        if (self.settings_open) {
+            self.stepSettings();
+            if (self.mode == .garage) {
+                self.garage_orbit = @rem(self.garage_orbit + dt * 0.25, math.TAU);
+            }
+        } else if (self.mode == .garage) {
             self.stepGarage(dt);
         } else {
             self.stepDriving(dt);
         }
 
-        self.updateParticles(dt);
+        if (!self.settings_open) {
+            self.updateParticles(dt);
+        }
         self.updateCamera(dt);
         self.input.clearEdges();
+    }
+
+    fn stepSettings(self: *GameState) void {
+        // Dragging Sensitivity slider (0.40x .. 2.00x)
+        if (self.input.updateSlider(1, self.layout.sens_slider_rect)) |t| {
+            self.steer_sensitivity = math.lerp(SENS_MIN, SENS_MAX, t);
+        }
+        // Dragging Camera FOV slider (45° .. 85°) — live 3D preview updates immediately!
+        if (self.input.updateSlider(2, self.layout.fov_slider_rect)) |t| {
+            self.fov_deg = math.lerp(FOV_MIN, FOV_MAX, t);
+        }
+
+        if (self.input.checkTap(self.layout.set_tx_rect) or self.input.keys.toggle_tx_edge) {
+            self.car.toggleTransmission();
+        }
+        if (self.input.checkTap(self.layout.set_steer_rect) or self.input.keys.toggle_steer_edge) {
+            self.input.steer_style = if (self.input.steer_style == .wheel) .buttons else .wheel;
+        }
+        if (self.input.checkTap(self.layout.set_reset_rect)) {
+            self.steer_sensitivity = 1.00;
+            self.fov_deg = 60.0;
+        }
+        if (self.input.checkTap(self.layout.set_close_rect) or self.input.keys.toggle_menu_edge) {
+            self.settings_open = false;
+            self.input.active_slider = 0;
+            self.input.slider_pointer_id = -1;
+        }
     }
 
     fn stepGarage(self: *GameState, dt: f32) void {
@@ -222,12 +264,20 @@ pub const GameState = struct {
         if (self.input.checkTap(self.layout.menu_dir_rect)) {
             self.toggleDirection();
         }
+        if (self.input.checkTap(self.layout.menu_settings_rect)) {
+            self.settings_open = true;
+            return;
+        }
         if (self.input.checkTap(self.layout.play_rect) or self.input.keys.toggle_menu_edge) {
             self.startDriving();
         }
     }
 
     fn stepDriving(self: *GameState, dt: f32) void {
+        if (self.input.checkTap(self.layout.settings_btn_rect)) {
+            self.settings_open = true;
+            return;
+        }
         if (self.input.checkTap(self.layout.garage_rect) or self.input.keys.toggle_menu_edge) {
             self.mode = .garage;
             const sp = self.track.startPose(self.direction);
@@ -251,7 +301,7 @@ pub const GameState = struct {
             self.input.steer_style = if (self.input.steer_style == .wheel) .buttons else .wheel;
         }
 
-        const ctrl = self.input.buildDrivingInput(dt, self.layout, self.car.tx_mode);
+        const ctrl = self.input.buildDrivingInput(dt, self.layout, self.car.tx_mode, self.steer_sensitivity);
         self.car.step(dt, ctrl, &self.track);
 
         if (!self.run_finished) {
@@ -546,7 +596,7 @@ pub const GameState = struct {
             .boost = math.clamp(self.car.boost_bar / @max(sp.max_boost_bar, 0.1), 0.0, 1.0),
             .tire_screech = if (self.mode == .driving and self.car.speed_ms > 2.5) self.car.rear_slip else 0.0,
             .backfire = if (self.car.backfire_timer > 0.05) 1.0 else 0.0,
-            .active = if (self.mode == .driving) 1.0 else 0.0,
+            .active = if (self.mode == .driving and !self.settings_open) 1.0 else 0.0,
         };
     }
 };

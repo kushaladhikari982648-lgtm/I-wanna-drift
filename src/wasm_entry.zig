@@ -96,3 +96,15 @@ export fn game_get_gear() i32 {
 export fn game_get_tx_mode() u8 {
     return @intFromEnum(g_state.car.tx_mode);
 }
+
+export fn game_get_settings_open() u8 {
+    return if (g_state.settings_open) 1 else 0;
+}
+
+export fn game_get_sensitivity() f32 {
+    return g_state.steer_sensitivity;
+}
+
+export fn game_get_fov() f32 {
+    return g_state.fov_deg;
+}
