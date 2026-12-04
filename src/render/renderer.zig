@@ -590,6 +590,10 @@ pub const Renderer = struct {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
         self.hudReset();
+        if (gs.edit_controls_open) {
+            self.drawControlEditorOverlay(gs);
+            return;
+        }
         if (gs.mode == .garage) {
             self.buildGarageHud(gs);
         } else {
@@ -1053,6 +1057,10 @@ pub const Renderer = struct {
             white,
         );
 
+        // 3B. Prominent Full-Width EDIT CONTROLS LAYOUT button!
+        self.pushBorderRect(lay.set_edit_controls_rect, 2.5, [4]f32{ 0.12, 0.24, 0.34, 0.96 }, amber);
+        self.drawTextCentered("EDIT CONTROLS LAYOUT", lay.set_edit_controls_rect.cx(), lay.set_edit_controls_rect.cy(), u * 0.032, amber);
+
         // 4. Footer: Reset Defaults + Done/Resume
         self.pushBorderRect(lay.set_reset_rect, 2.0, btn_bg, muted);
         self.drawTextCentered("RESET", lay.set_reset_rect.cx(), lay.set_reset_rect.cy(), u * 0.032, amber);
@@ -1065,6 +1073,124 @@ pub const Renderer = struct {
             u * 0.036,
             white,
         );
+
+        self.hudFlush(gs, false);
+    }
+
+    fn drawEditorSelectionHighlight(self: *Renderer, r: Rect, col: [4]f32, u: f32) void {
+        const pad: f32 = 5.0;
+        const c_len: f32 = u * 0.32;
+        const th: f32 = 3.5;
+        const x0 = r.x - pad;
+        const y0 = r.y - pad;
+        const x1 = r.x + r.w + pad;
+        const y1 = r.y + r.h + pad;
+
+        // Crisp glowing 4 corner brackets
+        self.pushQuad2D(x0, y0, c_len, th, col[0], col[1], col[2], col[3]);
+        self.pushQuad2D(x0, y0, th, c_len, col[0], col[1], col[2], col[3]);
+
+        self.pushQuad2D(x1 - c_len, y0, c_len, th, col[0], col[1], col[2], col[3]);
+        self.pushQuad2D(x1 - th, y0, th, c_len, col[0], col[1], col[2], col[3]);
+
+        self.pushQuad2D(x0, y1 - th, c_len, th, col[0], col[1], col[2], col[3]);
+        self.pushQuad2D(x0, y1 - c_len, th, c_len, col[0], col[1], col[2], col[3]);
+
+        self.pushQuad2D(x1 - c_len, y1 - th, c_len, th, col[0], col[1], col[2], col[3]);
+        self.pushQuad2D(x1 - th, y1 - c_len, th, c_len, col[0], col[1], col[2], col[3]);
+    }
+
+    fn drawControlEditorOverlay(self: *Renderer, gs: *const GameState) void {
+        const lay = gs.layout;
+        const u = @min(lay.w / 16.0, lay.h / 9.0);
+        const cyan = [4]f32{ 0.08, 0.85, 0.96, 1.0 };
+        const red = [4]f32{ 0.96, 0.18, 0.32, 1.0 };
+        const amber = [4]f32{ 0.98, 0.74, 0.16, 1.0 };
+        const green = [4]f32{ 0.16, 0.92, 0.56, 1.0 };
+        const white = [4]f32{ 0.96, 0.97, 0.99, 1.0 };
+        const dark = [4]f32{ 0.06, 0.08, 0.13, 0.82 };
+        const btn_bg = [4]f32{ 0.10, 0.14, 0.22, 0.94 };
+
+        self.hudReset();
+
+        // Dimmed backdrop + crisp alignment grid lines so player can position controls neatly!
+        self.pushQuad2D(0, 0, lay.w, lay.h, 0.02, 0.04, 0.08, 0.42);
+        const grid_col = [4]f32{ 0.40, 0.65, 0.85, 0.14 };
+        for (1..8) |gx| {
+            const x = (@as(f32, @floatFromInt(gx)) / 8.0) * lay.w;
+            self.pushQuad2D(x, 0, 1.5, lay.h, grid_col[0], grid_col[1], grid_col[2], grid_col[3]);
+        }
+        for (1..5) |gy| {
+            const y = (@as(f32, @floatFromInt(gy)) / 5.0) * lay.h;
+            self.pushQuad2D(0, y, lay.w, 1.5, grid_col[0], grid_col[1], grid_col[2], grid_col[3]);
+        }
+
+        // Render ALL editable driving controls right at their live custom positions & sizes!
+        const sel = gs.input.editor_selected;
+        if (gs.input.steer_style == .wheel) {
+            self.drawSteeringWheel(lay.wheel_cx, lay.wheel_cy, lay.wheel_r, 0.0, sel == .wheel);
+            if (sel == .wheel) {
+                self.drawEditorSelectionHighlight(lay.slotRect(.wheel), cyan, u);
+            }
+        } else {
+            self.pushBorderRect(lay.steer_left_rect, 2.5, dark, if (sel == .steer_left) cyan else white);
+            self.drawTextCentered("<", lay.steer_left_rect.cx(), lay.steer_left_rect.cy(), lay.steer_left_rect.h * 0.055, white);
+            if (sel == .steer_left) self.drawEditorSelectionHighlight(lay.steer_left_rect, cyan, u);
+
+            self.pushBorderRect(lay.steer_right_rect, 2.5, dark, if (sel == .steer_right) cyan else white);
+            self.drawTextCentered(">", lay.steer_right_rect.cx(), lay.steer_right_rect.cy(), lay.steer_right_rect.h * 0.055, white);
+            if (sel == .steer_right) self.drawEditorSelectionHighlight(lay.steer_right_rect, cyan, u);
+        }
+
+        // GAS Pedal
+        self.pushBorderRect(lay.gas_rect, 2.5, [4]f32{ 0.06, 0.24, 0.18, 0.86 }, if (sel == .gas) cyan else green);
+        self.drawTextCentered("GAS", lay.gas_rect.cx(), lay.gas_rect.cy(), lay.gas_rect.w * 0.028, green);
+        if (sel == .gas) self.drawEditorSelectionHighlight(lay.gas_rect, cyan, u);
+
+        // BRAKE Pedal
+        self.pushBorderRect(lay.brake_rect, 2.5, [4]f32{ 0.28, 0.14, 0.06, 0.86 }, if (sel == .brake) cyan else amber);
+        self.drawTextCentered("BRK", lay.brake_rect.cx(), lay.brake_rect.cy(), lay.brake_rect.w * 0.026, amber);
+        if (sel == .brake) self.drawEditorSelectionHighlight(lay.brake_rect, cyan, u);
+
+        // HANDBRAKE
+        self.pushBorderRect(lay.handbrake_rect, 2.5, [4]f32{ 0.34, 0.08, 0.14, 0.86 }, if (sel == .handbrake) cyan else red);
+        self.drawTextCentered("E-BRK", lay.handbrake_rect.cx(), lay.handbrake_rect.cy(), lay.handbrake_rect.w * 0.024, white);
+        if (sel == .handbrake) self.drawEditorSelectionHighlight(lay.handbrake_rect, cyan, u);
+
+        // MANUAL SHIFT PADDLES (+ UP & - DN always shown in editor so player can place them!)
+        self.pushBorderRect(lay.shift_up_rect, 2.5, dark, if (sel == .shift_up) amber else cyan);
+        self.drawTextCentered("+ UP", lay.shift_up_rect.cx(), lay.shift_up_rect.cy(), lay.shift_up_rect.h * 0.032, cyan);
+        if (sel == .shift_up) self.drawEditorSelectionHighlight(lay.shift_up_rect, cyan, u);
+
+        self.pushBorderRect(lay.shift_down_rect, 2.5, dark, if (sel == .shift_down) amber else red);
+        self.drawTextCentered("- DN", lay.shift_down_rect.cx(), lay.shift_down_rect.cy(), lay.shift_down_rect.h * 0.032, red);
+        if (sel == .shift_down) self.drawEditorSelectionHighlight(lay.shift_down_rect, cyan, u);
+
+        // Top Floating Control Editor Toolbar
+        const bar = lay.edit_bar_rect;
+        self.pushBorderRect(bar, 2.0, [4]f32{ 0.05, 0.07, 0.12, 0.94 }, cyan);
+
+        var tbuf: [64]u8 = undefined;
+        const sc = gs.input.custom_controls[@intFromEnum(sel)].scale;
+        const sc_c: u32 = @intFromFloat(@round(sc * 100.0));
+        const header = std.fmt.bufPrint(&tbuf, "DRAG ANY CONTROL // {s} ({d}.{d:0>2}X)", .{ sel.label(), sc_c / 100, sc_c % 100 }) catch "DRAG CONTROLS";
+        self.drawTextCentered(header, bar.cx(), bar.y + u * 0.24, u * 0.026, white);
+
+        self.pushBorderRect(lay.edit_size_dn_rect, 1.5, btn_bg, cyan);
+        self.drawTextCentered("SIZE -", lay.edit_size_dn_rect.cx(), lay.edit_size_dn_rect.cy(), u * 0.025, white);
+
+        self.pushBorderRect(lay.edit_size_up_rect, 1.5, btn_bg, cyan);
+        self.drawTextCentered("SIZE +", lay.edit_size_up_rect.cx(), lay.edit_size_up_rect.cy(), u * 0.025, white);
+
+        const is_whl = gs.input.steer_style == .wheel;
+        self.pushBorderRect(lay.edit_steer_rect, 1.5, btn_bg, amber);
+        self.drawTextCentered(if (is_whl) "MODE: WHEEL" else "MODE: BTNS", lay.edit_steer_rect.cx(), lay.edit_steer_rect.cy(), u * 0.024, amber);
+
+        self.pushBorderRect(lay.edit_reset_rect, 1.5, btn_bg, red);
+        self.drawTextCentered("RESET", lay.edit_reset_rect.cx(), lay.edit_reset_rect.cy(), u * 0.026, amber);
+
+        self.pushBorderRect(lay.edit_done_rect, 2.0, [4]f32{ 0.06, 0.48, 0.36, 0.96 }, white);
+        self.drawTextCentered("SAVE", lay.edit_done_rect.cx(), lay.edit_done_rect.cy(), u * 0.030, white);
 
         self.hudFlush(gs, false);
     }

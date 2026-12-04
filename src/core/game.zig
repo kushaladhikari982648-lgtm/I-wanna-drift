@@ -67,6 +67,7 @@ pub const FOV_MAX: f32 = 85.0;
 pub const GameState = struct {
     mode: GameMode = .garage,
     settings_open: bool = false,
+    edit_controls_open: bool = false,
     steer_sensitivity: f32 = 1.00,
     fov_deg: f32 = 60.0,
     selected_car: cars.CarId = .s15_vipera,
@@ -132,7 +133,11 @@ pub const GameState = struct {
     pub fn resize(self: *GameState, width: f32, height: f32) void {
         self.screen_w = @max(width, 320.0);
         self.screen_h = @max(height, 240.0);
-        self.layout = input_mod.HudLayout.compute(self.screen_w, self.screen_h);
+        self.recomputeLayout();
+    }
+
+    pub fn recomputeLayout(self: *GameState) void {
+        self.layout = input_mod.HudLayout.compute(self.screen_w, self.screen_h, &self.input.custom_controls);
     }
 
     fn rand01(self: *GameState) f32 {
@@ -199,7 +204,12 @@ pub const GameState = struct {
         self.time_sec += dt;
         self.banner_timer = @max(0.0, self.banner_timer - dt);
 
-        if (self.settings_open) {
+        if (self.edit_controls_open) {
+            self.stepControlEditor();
+            if (self.mode == .garage) {
+                self.garage_orbit = @rem(self.garage_orbit + dt * 0.18, math.TAU);
+            }
+        } else if (self.settings_open) {
             self.stepSettings();
             if (self.mode == .garage) {
                 self.garage_orbit = @rem(self.garage_orbit + dt * 0.25, math.TAU);
@@ -210,11 +220,39 @@ pub const GameState = struct {
             self.stepDriving(dt);
         }
 
-        if (!self.settings_open) {
+        if (!self.settings_open and !self.edit_controls_open) {
             self.updateParticles(dt);
         }
         self.updateCamera(dt);
         self.input.clearEdges();
+    }
+
+    fn stepControlEditor(self: *GameState) void {
+        if (self.input.updateControlEditorDrag(self.layout)) {
+            self.recomputeLayout();
+        }
+        if (self.input.checkTap(self.layout.edit_size_dn_rect)) {
+            self.input.adjustSelectedScale(-0.10);
+            self.recomputeLayout();
+        }
+        if (self.input.checkTap(self.layout.edit_size_up_rect)) {
+            self.input.adjustSelectedScale(0.10);
+            self.recomputeLayout();
+        }
+        if (self.input.checkTap(self.layout.edit_steer_rect) or self.input.keys.toggle_steer_edge) {
+            self.input.steer_style = if (self.input.steer_style == .wheel) .buttons else .wheel;
+            self.input.editor_selected = if (self.input.steer_style == .wheel) .wheel else .steer_left;
+        }
+        if (self.input.checkTap(self.layout.edit_reset_rect)) {
+            self.input.resetCustomControls();
+            self.recomputeLayout();
+        }
+        if (self.input.checkTap(self.layout.edit_done_rect) or self.input.keys.toggle_menu_edge) {
+            self.edit_controls_open = false;
+            self.input.editor_drag_slot = -1;
+            self.input.editor_drag_pointer_id = -1;
+            self.recomputeLayout();
+        }
     }
 
     fn stepSettings(self: *GameState) void {
@@ -232,6 +270,16 @@ pub const GameState = struct {
         }
         if (self.input.checkTap(self.layout.set_steer_rect) or self.input.keys.toggle_steer_edge) {
             self.input.steer_style = if (self.input.steer_style == .wheel) .buttons else .wheel;
+        }
+        if (self.input.checkTap(self.layout.set_edit_controls_rect)) {
+            self.settings_open = false;
+            self.edit_controls_open = true;
+            self.input.active_slider = 0;
+            self.input.slider_pointer_id = -1;
+            self.input.editor_drag_slot = -1;
+            self.input.editor_drag_pointer_id = -1;
+            self.recomputeLayout();
+            return;
         }
         if (self.input.checkTap(self.layout.set_reset_rect)) {
             self.steer_sensitivity = 1.00;
@@ -596,7 +644,7 @@ pub const GameState = struct {
             .boost = math.clamp(self.car.boost_bar / @max(sp.max_boost_bar, 0.1), 0.0, 1.0),
             .tire_screech = if (self.mode == .driving and self.car.speed_ms > 2.5) self.car.rear_slip else 0.0,
             .backfire = if (self.car.backfire_timer > 0.05) 1.0 else 0.0,
-            .active = if (self.mode == .driving and !self.settings_open) 1.0 else 0.0,
+            .active = if (self.mode == .driving and !self.settings_open and !self.edit_controls_open) 1.0 else 0.0,
         };
     }
 };

@@ -108,3 +108,46 @@ export fn game_get_sensitivity() f32 {
 export fn game_get_fov() f32 {
     return g_state.fov_deg;
 }
+
+export fn game_get_edit_controls_open() u8 {
+    return if (g_state.edit_controls_open) 1 else 0;
+}
+
+export fn game_set_sensitivity(v: f32) void {
+    g_state.steer_sensitivity = if (v < 0.40) 0.40 else if (v > 2.00) 2.00 else v;
+}
+
+export fn game_set_fov(v: f32) void {
+    g_state.fov_deg = if (v < 45.0) 45.0 else if (v > 85.0) 85.0 else v;
+}
+
+export fn game_get_ctrl_has_pos(slot: u8) u8 {
+    if (slot >= 8) return 0;
+    return if (g_state.input.custom_controls[slot].has_pos) 1 else 0;
+}
+
+export fn game_get_ctrl_nx(slot: u8) f32 {
+    if (slot >= 8) return 0.5;
+    return g_state.input.custom_controls[slot].nx;
+}
+
+export fn game_get_ctrl_ny(slot: u8) f32 {
+    if (slot >= 8) return 0.5;
+    return g_state.input.custom_controls[slot].ny;
+}
+
+export fn game_get_ctrl_scale(slot: u8) f32 {
+    if (slot >= 8) return 1.0;
+    return g_state.input.custom_controls[slot].scale;
+}
+
+export fn game_set_ctrl_slot(slot: u8, has_pos: u8, nx: f32, ny: f32, scale: f32) void {
+    if (slot >= 8) return;
+    g_state.input.custom_controls[slot] = .{
+        .has_pos = has_pos != 0,
+        .nx = nx,
+        .ny = ny,
+        .scale = scale,
+    };
+    g_state.recomputeLayout();
+}

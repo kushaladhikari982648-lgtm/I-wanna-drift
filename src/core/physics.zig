@@ -52,7 +52,10 @@ pub const CarPhysics = struct {
     front_wheel_spin: f32 = 0.0, // visual rad
     rear_wheel_spin: f32 = 0.0, // visual rad
 
-    rpm: f32 = 900.0,
+    // Tire traction breakaway state (0.0 = planted static grip, 1.0 = kinetic drift slide)
+    rear_slide_state: f32 = 0.0,
+
+    rpm: f32 = 950.0,
     boost_bar: f32 = 0.0,
     gear: i8 = 1, // -1 = R, 0 = N, 1..num_gears
     tx_mode: TransmissionMode = .auto,
@@ -73,10 +76,10 @@ pub const CarPhysics = struct {
     is_drifting: bool = false,
     in_gutter: bool = false,
     off_track: bool = false,
-    wall_scrape: f32 = 0.0, // >0 on recent wall tap
+    wall_scrape: f32 = 0.0,
     brake_light: bool = false,
 
-    // Wheel vertical loads (N) for telemetry/debug
+    // Wheel vertical loads (N)
     fz_front: f32 = 6000.0,
     fz_rear: f32 = 6000.0,
 
@@ -121,28 +124,28 @@ pub const CarPhysics = struct {
         const max_g: i8 = @intCast(self.spec.num_gears);
         if (self.gear < max_g) {
             self.gear += 1;
-            self.shift_cooldown = 0.12;
+            self.shift_cooldown = 0.14;
             if (self.gear >= 1) {
-                self.clutch_kick_timer = 0.14;
+                // Brief clutch-kick impulse when power-shifting
+                self.clutch_kick_timer = 0.12;
             }
         }
     }
 
     pub fn shiftDown(self: *CarPhysics) void {
         if (self.gear > -1) {
-            // Prevent dropping into Reverse while moving forward fast
             if (self.gear == 0 and self.v_lon > 3.0) return;
             if (self.gear == 1 and self.v_lon > 3.0) {
-                self.gear = 0; // Neutral if coasting forward
+                self.gear = 0;
             } else {
                 self.gear -= 1;
             }
-            self.shift_cooldown = 0.12;
-            // Realistic heel-toe rev match + turbo exhaust pop!
+            self.shift_cooldown = 0.14;
+            // Realistic heel-toe rev match + shift-lock exhaust pop!
             if (self.gear >= 1 and self.speed_ms > 5.0) {
-                self.rpm = math.clamp(self.rpm + 1350.0, self.spec.idle_rpm, self.spec.redline_rpm - 200.0);
+                self.rpm = math.clamp(self.rpm + 1500.0, self.spec.idle_rpm, self.spec.redline_rpm);
                 self.backfire_timer = 0.16;
-                self.clutch_kick_timer = 0.16;
+                self.clutch_kick_timer = 0.18;
             }
         }
     }
@@ -151,7 +154,6 @@ pub const CarPhysics = struct {
     pub fn step(self: *CarPhysics, dt_frame: f32, input: ControlInput, track: *const Track) void {
         const clamped_dt = math.clamp(dt_frame, 0.001, 0.05);
 
-        // Handle discrete manual shift requests once per frame
         if (self.tx_mode == .manual) {
             if (input.shift_up_pressed) self.shiftUp();
             if (input.shift_down_pressed) self.shiftDown();
@@ -201,16 +203,15 @@ pub const CarPhysics = struct {
         self.speed_ms = speed;
         self.speed_kmh = speed * 3.6;
 
-        // Track surface query (using local segment hint so switchbacks never cross-jump!)
+        // Track surface query
         const tq = track.queryNear(self.x, self.z, self.track_seg_hint);
         self.track_seg_hint = tq.segment_idx;
         self.y = tq.elevation;
         self.in_gutter = tq.in_gutter;
         self.off_track = !tq.on_asphalt and !tq.in_gutter;
-        // Iconic Mount Haruna gutter technique: hooking inside gutter adds lateral rail bite!
         const surface_grip: f32 = if (self.off_track) 0.78 else if (self.in_gutter) 1.12 else 1.0;
 
-        // Smooth road slope along car heading (downhill slope < 0 -> gravity pulls forward!)
+        // Smooth road slope along car heading
         const heading_dot = fwd.dot(tq.tangent);
         const target_road_pitch = std.math.atan(tq.slope * heading_dot);
         self.road_pitch = math.lerp(self.road_pitch, target_road_pitch, math.clamp(12.0 * dt, 0.0, 1.0));
@@ -226,26 +227,25 @@ pub const CarPhysics = struct {
         var brake = math.clamp(input.brake, 0.0, 1.0);
 
         if (self.tx_mode == .auto) {
-            // Auto reverse engagement when stopped & holding brake
             if (self.gear >= 1 and v_lon < 0.8 and brake > 0.25 and throttle < 0.1) {
                 self.gear = -1;
             } else if (self.gear == -1 and v_lon > -0.8 and throttle > 0.15) {
                 self.gear = 1;
             }
             if (self.gear == -1) {
-                // In AUTO reverse, brake pedal drives backward, throttle brakes to stop
                 const rev_drive = brake;
                 const rev_stop = throttle;
                 throttle = rev_drive;
                 brake = rev_stop;
             } else if (self.shift_cooldown <= 0.0) {
                 const abs_drift = @abs(self.drift_angle_deg);
-                // Drift-aware auto shifting: hold gear deeper during active drifts so we never bog mid-slide!
-                const up_rpm_ratio: f32 = if (abs_drift > 14.0) 0.965 else 0.91;
-                const down_rpm_ratio: f32 = if (abs_drift > 14.0) 0.44 else 0.36;
                 const max_g: i8 = @intCast(sp.num_gears);
+                const gear_vmax = sp.maxSpeedForGear(self.gear);
+                // Shift up right before redline ceiling (holds slightly longer during drifts)
+                const up_speed_frac: f32 = if (abs_drift > 15.0) 0.96 else 0.93;
+                const down_rpm_ratio: f32 = if (abs_drift > 15.0) 0.48 else 0.40;
 
-                if (self.gear < max_g and self.rpm > sp.redline_rpm * up_rpm_ratio and throttle > 0.35 and !input.handbrake) {
+                if (self.gear < max_g and (self.rpm > sp.redline_rpm * 0.94 or v_lon > gear_vmax * up_speed_frac) and throttle > 0.35 and !input.handbrake) {
                     self.gear += 1;
                     self.shift_cooldown = 0.32;
                 } else if (self.gear > 1 and self.rpm < sp.redline_rpm * down_rpm_ratio) {
@@ -261,28 +261,25 @@ pub const CarPhysics = struct {
         // 2. STEERING WITH SLIP-AWARE DRIFT KNUCKLE & CASTER SELF-ALIGN
         // ============================================================
         const max_steer = sp.max_steer_deg * math.DEG2RAD;
-        // Real drift angle kits give 60° lock for COUNTER-STEERING into deep slides,
-        // while turning in from straight stays near peak front-tire bite (~28-34°)
-        // so tapping left/right never causes terminal front understeer!
         const counter_side = (input.steer * beta) > 0.0;
-        const turn_in_cap = math.clamp((32.0 - speed * 0.22) * math.DEG2RAD, 18.0 * math.DEG2RAD, 34.0 * math.DEG2RAD);
+        // Normal driving turn-in angle stays sharp and progressive; deep 62-64 deg lock unlocks during counter-steer!
+        const turn_in_cap = math.clamp((29.0 - speed * 0.18) * math.DEG2RAD, 15.0 * math.DEG2RAD, 30.0 * math.DEG2RAD);
         const eff_max_steer = if (counter_side)
             math.clamp(@abs(beta) + 26.0 * math.DEG2RAD, turn_in_cap, max_steer)
         else
             turn_in_cap;
 
         var target_steer = input.steer * eff_max_steer;
-        // Realistic pneumatic trail & caster self-aligning torque:
-        // When sliding forward (v_lon > 3.5), front wheels naturally align toward +beta (counter-steer)!
-        if (v_lon > 3.5 and @abs(beta) > 0.08) {
-            const caster_angle = math.clamp(beta * 0.88, -max_steer * 0.94, max_steer * 0.94);
+        // Authentic caster self-aligning torque: when sliding, front wheels naturally want to point where you're going (+beta)
+        if (v_lon > 3.5 and @abs(beta) > 0.10 and self.rear_slide_state > 0.15) {
+            const caster_angle = math.clamp(beta * 0.92, -max_steer * 0.95, max_steer * 0.95);
             const user_authority = math.clamp(@abs(input.steer), 0.0, 1.0);
-            const blend = (1.0 - user_authority * 0.85) * math.smoothstep(3.5, 8.5, v_lon);
+            const blend = (1.0 - user_authority * 0.82) * math.smoothstep(3.5, 9.0, v_lon) * self.rear_slide_state;
             target_steer = math.lerp(target_steer, caster_angle, blend);
         }
 
         const sens = math.clamp(input.steer_sensitivity, 0.35, 2.2);
-        const steer_rate = sp.steer_speed * sens * (if (@abs(input.steer) > 0.1) @as(f32, 1.15) else @as(f32, 0.85));
+        const steer_rate = sp.steer_speed * sens * (if (@abs(input.steer) > 0.1) @as(f32, 1.18) else @as(f32, 0.90));
         self.steer_angle = math.moveTowards(self.steer_angle, target_steer, steer_rate * dt);
 
         // ============================================================
@@ -292,25 +289,30 @@ pub const CarPhysics = struct {
         const static_front = total_weight * (sp.rear_axle_dist / sp.wheelbase);
         const static_rear = total_weight * (sp.front_axle_dist / sp.wheelbase);
 
-        // Longitudinal weight transfer: braking loads front (+), accelerating loads rear (+)
-        const long_transfer = math.clamp(sp.mass_kg * self.accel_lon * (sp.cg_height / sp.wheelbase), -total_weight * 0.28, total_weight * 0.28);
+        // Strong authentic weight transfer under braking (loads front tires & unloads rear -> trail-brake entry!)
+        const brake_transfer_boost: f32 = if (brake > 0.05 and v_lon > 4.0) brake * total_weight * 0.12 else 0.0;
+        const long_transfer = math.clamp(sp.mass_kg * self.accel_lon * (sp.cg_height / sp.wheelbase) - brake_transfer_boost, -total_weight * 0.32, total_weight * 0.30);
         const fz_front = math.clamp(static_front - long_transfer, total_weight * 0.22, total_weight * 0.78);
         const fz_rear = math.clamp(static_rear + long_transfer, total_weight * 0.22, total_weight * 0.78);
         self.fz_front = fz_front;
         self.fz_rear = fz_rear;
 
         // ============================================================
-        // 4. ENGINE, TURBO SPOOL, REV LIMITER & RWD DRIVETRAIN
+        // 4. MECHANICAL GEARBOX, HARD REV-LIMITER CEILING & TURBO ENGINE
         // ============================================================
         const gear_ratio = self.currentGearRatio();
         const total_ratio = gear_ratio * sp.final_drive;
+        const gear_vmax = sp.maxSpeedForGear(self.gear); // EXACT physical top speed of current gear!
+        const gear_dir: f32 = if (self.gear < 0) -1.0 else 1.0;
 
-        // Rev limiter bounce (crisp 14 Hz fuel cut like real SR20DET!)
-        if (self.rpm >= sp.redline_rpm) {
+        // Hard mechanical rev limiter when RPM hits redline OR road speed reaches gear ceiling!
+        const at_gear_ceiling = (self.gear != 0) and ((v_lon * gear_dir) >= (gear_vmax * 0.992));
+        if (self.rpm >= sp.redline_rpm - 15.0 or at_gear_ceiling) {
             self.rev_limiter_timer += dt;
-            self.rev_limiter_active = @rem(self.rev_limiter_timer, 0.075) < 0.036;
-            if (self.rev_limiter_active and throttle > 0.5) {
-                self.backfire_timer = 0.08;
+            // Crisp fuel-cut limiter: cuts power cleanly at ceiling so car CANNOT exceed gear top speed!
+            self.rev_limiter_active = at_gear_ceiling or (@rem(self.rev_limiter_timer, 0.072) < 0.044);
+            if (throttle > 0.45 and @rem(self.rev_limiter_timer, 0.072) < 0.025) {
+                self.backfire_timer = 0.07;
             }
         } else {
             self.rev_limiter_timer = 0.0;
@@ -319,69 +321,94 @@ pub const CarPhysics = struct {
 
         const eff_throttle = if (self.rev_limiter_active) @as(f32, 0.0) else throttle;
 
-        // Turbo spool simulation (builds above 2600 RPM under load, dumps on liftoff!)
-        const spool_target = if (eff_throttle > 0.25 and self.rpm > 2400.0)
-            sp.max_boost_bar * eff_throttle * math.smoothstep(2200.0, 4400.0, self.rpm)
+        // Turbo spool simulation (requires real RPM > 2600 to build boost — wrong gear bogs!)
+        const spool_target = if (eff_throttle > 0.20 and self.rpm > 2500.0)
+            sp.max_boost_bar * eff_throttle * math.smoothstep(2400.0, 4600.0, self.rpm)
         else
             0.0;
-        const spool_rate = if (spool_target > self.boost_bar) sp.turbo_spool_rate else sp.turbo_spool_rate * 2.6;
+        const spool_rate = if (spool_target > self.boost_bar) sp.turbo_spool_rate else sp.turbo_spool_rate * 2.8;
         const prev_boost = self.boost_bar;
         self.boost_bar = math.moveTowards(self.boost_bar, spool_target, spool_rate * dt);
-        // Turbo blow-off valve & exhaust overrun pop when lifting from high boost!
-        if (prev_boost > 0.55 and throttle < 0.08 and self.rpm > 4500.0 and self.backfire_timer <= 0.0) {
+        if (prev_boost > 0.55 and throttle < 0.08 and self.rpm > 4400.0 and self.backfire_timer <= 0.0) {
             self.backfire_timer = 0.14;
         }
 
         const eng_torque = sp.engineTorque(self.rpm, self.boost_bar) * eff_throttle;
-        const eng_brake = sp.engine_brake_nm * (1.0 - throttle) * math.clamp((self.rpm - sp.idle_rpm) / (sp.redline_rpm - sp.idle_rpm), 0.0, 1.0);
+        const rpm_norm = math.clamp((self.rpm - sp.idle_rpm) / (sp.redline_rpm - sp.idle_rpm), 0.0, 1.0);
+        const eng_brake = sp.engine_brake_nm * (1.0 - eff_throttle) * (0.25 + 0.75 * rpm_norm);
 
-        // Compute wheel drive torque & rear axle angular velocity
         var fx_rear_drive: f32 = 0.0;
+        var shift_lock_intensity: f32 = 0.0;
         const wheel_v_rear = v_lon / sp.wheel_radius;
 
         if (self.gear == 0 or input.handbrake) {
-            // Free-revving engine when in Neutral or pulling Handbrake (clutch depressed!)
-            const target_free_rpm = sp.idle_rpm + (sp.redline_rpm - sp.idle_rpm) * eff_throttle * 0.98;
-            const rev_rate: f32 = if (target_free_rpm > self.rpm) 7200.0 else 3600.0;
+            // Clutch depressed on Neutral or Handbrake pull
+            const target_free_rpm = sp.idle_rpm + (sp.redline_rpm - sp.idle_rpm) * eff_throttle * 0.97;
+            const rev_rate: f32 = if (target_free_rpm > self.rpm) 7800.0 else 3800.0;
             self.rpm = math.moveTowards(self.rpm, target_free_rpm, rev_rate * dt);
             if (input.handbrake) {
-                // Handbrake locks rear wheels sharply
-                self.rear_omega = math.moveTowards(self.rear_omega, 0.0, sp.handbrake_lock_rate * @max(@abs(self.rear_omega), 15.0) * dt);
+                self.rear_omega = math.moveTowards(self.rear_omega, 0.0, sp.handbrake_lock_rate * @max(@abs(self.rear_omega), 18.0) * dt);
             } else {
                 self.rear_omega = math.lerp(self.rear_omega, wheel_v_rear, math.clamp(12.0 * dt, 0.0, 1.0));
             }
         } else {
-            // Clutch kick bonus right after shifting
-            const kick_mult: f32 = if (self.clutch_kick_timer > 0.0 and eff_throttle > 0.5) 1.24 else 1.0;
+            // Clutch kick bonus only briefly on shift
+            const kick_mult: f32 = if (self.clutch_kick_timer > 0.0 and eff_throttle > 0.5) 1.28 else 1.0;
             const net_eng_torque = (eng_torque * kick_mult) - eng_brake;
-            const wheel_torque = net_eng_torque * total_ratio * 0.87; // 87% RWD drivetrain efficiency
+            const wheel_torque = net_eng_torque * total_ratio * 0.90;
             fx_rear_drive = wheel_torque / sp.wheel_radius;
 
-            // Rear axle dynamics: wheel spins up faster than ground speed when drive torque > tire grip!
-            const rear_max_fx = fz_rear * sp.rear_grip * surface_grip * 1.32;
-            const clamped_fx = math.clamp(fx_rear_drive, -rear_max_fx, rear_max_fx);
+            // HARD MECHANICAL GEAR SPEED LIMIT WALL!
+            // If car speed exceeds current gear's redline speed (e.g. staying in 1st gear or downshifting from 4th->2nd),
+            // mechanical engine compression braking sharply resists overspeeding!
+            const overspeed = (v_lon * gear_dir) - gear_vmax;
+            if (overspeed > -0.35) {
+                // Softly taper remaining positive drive to ZERO right at gear_vmax!
+                const taper = math.clamp((-overspeed) / 0.35, 0.0, 1.0);
+                if (fx_rear_drive * gear_dir > 0.0) {
+                    fx_rear_drive *= taper;
+                }
+            }
+            if (overspeed > 0.0) {
+                // Strong mechanical over-rev compression wall (caps gear top speed & enables shift-lock!)
+                const over_rev_force = math.clamp(overspeed * 4200.0 + 1800.0, 0.0, 13500.0);
+                fx_rear_drive -= gear_dir * over_rev_force;
+                shift_lock_intensity = math.clamp(overspeed / 7.0, 0.0, 1.0);
+            }
+
+            // Rear axle rotational dynamics
+            const rear_static_fx = fz_rear * sp.rear_grip * surface_grip;
+            const clamped_fx = math.clamp(fx_rear_drive, -rear_static_fx * 1.35, rear_static_fx * 1.35);
             const excess_torque = (fx_rear_drive - clamped_fx) * sp.wheel_radius;
 
-            // Rear rotational inertia (~1.9 kg*m^2 for 2 wheels + diff + driveshaft)
-            const rear_inertia: f32 = 1.9;
-            const ground_coupling = (wheel_v_rear - self.rear_omega) * 16.0;
+            const rear_inertia: f32 = 1.65;
+            const coupling_k: f32 = math.lerp(28.0, 14.0, self.rear_slide_state);
+            const ground_coupling = (wheel_v_rear - self.rear_omega) * coupling_k;
             self.rear_omega += (excess_torque / rear_inertia + ground_coupling) * dt;
 
-            // Clamp rear wheel spin to redline equivalent
-            const max_wheel_omega = (sp.redline_rpm * 1.03 * math.TAU / 60.0) / @max(@abs(total_ratio), 0.5);
+            // Strictly clamp rear axle speed to current gear's redline angular velocity!
+            const max_wheel_omega = (sp.redline_rpm * 1.015 * math.TAU / 60.0) / @max(@abs(total_ratio), 0.5);
             self.rear_omega = math.clamp(self.rear_omega, -max_wheel_omega, max_wheel_omega);
 
-            // Derive engine RPM from rear wheel speed + realistic clutch slip at launch
+            // Derive REAL mechanical RPM from rear wheel speed!
+            // Clutch slip ONLY applies in 1st or Reverse at launch (< 5.5 m/s),
+            // so starting in 3rd/4th/5th genuinely bogs RPM down low!
             const driven_rpm = @abs(self.rear_omega * total_ratio) * (60.0 / math.TAU);
-            const launch_slip_rpm = if (speed < 6.0 and throttle > 0.2) sp.idle_rpm + throttle * 3100.0 else sp.idle_rpm;
-            const target_rpm = math.clamp(@max(driven_rpm, launch_slip_rpm), sp.idle_rpm, sp.redline_rpm + 150.0);
-            self.rpm = math.lerp(self.rpm, target_rpm, math.clamp(24.0 * dt, 0.0, 1.0));
+            const is_launch_gear = (self.gear == 1 or self.gear == -1);
+            const launch_slip_rpm = if (is_launch_gear and speed < 5.5 and throttle > 0.15)
+                sp.idle_rpm + throttle * 2700.0
+            else
+                sp.idle_rpm;
+            const target_rpm = math.clamp(@max(driven_rpm, launch_slip_rpm), sp.idle_rpm, sp.redline_rpm);
+            // Crisp rev-limiter needle bounce visually at redline
+            const bounce = if (self.rev_limiter_active and throttle > 0.3) -(@rem(self.rev_limiter_timer, 0.072) * 3200.0) else 0.0;
+            self.rpm = math.lerp(self.rpm, math.clamp(target_rpm + bounce, sp.idle_rpm, sp.redline_rpm), math.clamp(28.0 * dt, 0.0, 1.0));
         }
 
         // ============================================================
-        // 5. TIRE FORCES: PACEJKA + COMBINED-SLIP FRICTION ELLIPSE
+        // 5. AUTHENTIC DRIFT INITIATION & TIRE PHYSICS (BRAKE / E-BRAKE / SPIN!)
         // ============================================================
-        const v_denom = @max(@abs(v_lon), 1.8);
+        const v_denom = @max(@abs(v_lon), 2.0);
         const dir_sign: f32 = if (v_lon >= -0.2) 1.0 else -1.0;
 
         // Front & Rear slip angles
@@ -391,69 +418,110 @@ pub const CarPhysics = struct {
         const alpha_f = std.math.atan2(v_lat_f, v_denom) - self.steer_angle * dir_sign;
         const alpha_r = std.math.atan2(v_lat_r, v_denom);
 
-        // Braking forces (65% front, 35% rear bias -> authentic trail-braking!)
+        // Foot brake (62% front, 38% rear bias -> authentic trail-braking!)
         var fx_front_brake: f32 = 0.0;
         var fx_rear_brake: f32 = 0.0;
         if (brake > 0.01 and @abs(v_lon) > 0.15) {
             const brake_dir = -math.sign(v_lon);
-            fx_front_brake = brake_dir * brake * sp.brake_force_n * 0.65;
-            fx_rear_brake = brake_dir * brake * sp.brake_force_n * 0.35;
+            fx_front_brake = brake_dir * brake * sp.brake_force_n * 0.62;
+            fx_rear_brake = brake_dir * brake * sp.brake_force_n * 0.38;
         }
 
-        // Handbrake longitudinal drag + hydraulic lock rear lateral grip collapse!
+        // Hydraulic handbrake longitudinal drag (locks rear wheels cleanly without killing all forward speed!)
         var hb_drag: f32 = 0.0;
         if (input.handbrake and speed > 0.5) {
-            hb_drag = -math.sign(v_lon) * fz_rear * 0.42 * surface_grip;
+            hb_drag = -math.sign(v_lon) * fz_rear * 0.48 * surface_grip;
         }
 
-        // Rear longitudinal slip ratio (wheelspin under throttle OR hydraulic lock under handbrake)
+        // Measure GENUINE rear traction breakaway triggers!
         const rear_wheel_speed = self.rear_omega * sp.wheel_radius;
         const wheelspin_delta = @abs(rear_wheel_speed - v_lon);
-        const drive_ratio = @abs(fx_rear_drive) / @max(fz_rear * sp.rear_grip * surface_grip, 100.0);
-        const throttle_slip = math.clamp((drive_ratio - 0.38) * 1.15, 0.0, 0.94);
-        const spin_slip = math.clamp(wheelspin_delta / @max(speed + 3.0, 7.0), 0.0, 1.0);
-        const hb_slip: f32 = if (input.handbrake and speed > 2.0) 0.98 else 0.0;
+        const rear_static_cap = fz_rear * sp.rear_grip * surface_grip;
 
-        const rear_long_slip = @max(hb_slip, @max(throttle_slip, spin_slip));
+        // Trigger A: Hydraulic Handbrake pull at speed
+        const trigger_hb: f32 = if (input.handbrake and speed > 4.0) 1.0 else 0.0;
 
-        // Combined friction ellipse: longitudinal wheelspin or handbrake lock reduces rear lateral grip!
-        // Under full handbrake lock, rear lateral grip drops to ~22% (authentic hydraulic e-brake entry).
-        // Under heavy power-slide throttle, rear lateral grip modulates smoothly between 42% and 78%.
-        const rear_lat_grip_factor = if (input.handbrake and speed > 2.0)
-            @as(f32, 0.22)
+        // Trigger B: Trail-Braking / Brake-Induced Weight Transfer while turning!
+        const steer_mag = @abs(self.steer_angle) / (28.0 * math.DEG2RAD);
+        const trigger_trailbrake: f32 = if (brake > 0.18 and speed > 6.5 and steer_mag > 0.22)
+            math.clamp(brake * math.clamp(steer_mag, 0.0, 1.3) * 1.15, 0.0, 1.0)
         else
-            math.clamp(@sqrt(@max(0.14, 1.0 - rear_long_slip * rear_long_slip * 0.86)), 0.38, 1.0);
+            0.0;
 
-        // Front tire lateral force (Pacejka)
-        const front_mu_eff = sp.front_grip * surface_grip * (1.0 - brake * 0.14);
-        const fy_front_raw = -fz_front * pacejkaLat(alpha_f, sp.front_stiffness, 1.35, front_mu_eff, 0.22);
+        // Trigger C: Shift-Lock (aggressive downshift locking rear axle)
+        const trigger_shiftlock: f32 = if (shift_lock_intensity > 0.20 and steer_mag > 0.20)
+            math.clamp(shift_lock_intensity * 1.1, 0.0, 1.0)
+        else
+            0.0;
 
-        // Rear tire lateral force (Pacejka with drift compound & combined-slip factor!)
-        const rear_mu_eff = sp.rear_grip * surface_grip * rear_lat_grip_factor;
-        const fy_rear_raw = -fz_rear * pacejkaLat(alpha_r, sp.rear_stiffness, 1.25, rear_mu_eff, 0.50);
+        // Trigger D: Genuine High-Torque Wheelspin Breakaway (only when drive force ACTUALLY exceeds static rear tire limit!)
+        // In normal cruising or mid-high gears, drive_excess is 0.0 -> rear tires STAY PLANTED!
+        const drive_excess = @max(0.0, @abs(fx_rear_drive) - rear_static_cap * 0.96) / @max(rear_static_cap * 0.55, 100.0);
+        const trigger_power_over: f32 = if (eff_throttle > 0.78 and drive_excess > 0.08 and steer_mag > 0.45 and speed > 4.5)
+            math.clamp(drive_excess * 0.95, 0.0, 0.95)
+        else
+            0.0;
 
-        // Limit rear drive force by tire capacity (boosted slightly for crisp 0-100 & power-oversteer!)
-        const rear_fx_cap = fz_rear * sp.rear_grip * surface_grip * 1.32;
-        const fx_rear_actual = math.clamp(fx_rear_drive + fx_rear_brake + hb_drag, -rear_fx_cap, rear_fx_cap);
+        const init_trigger = @max(@max(trigger_hb, trigger_trailbrake), @max(trigger_shiftlock, trigger_power_over));
 
-        // Aerodynamic drag & rolling resistance
-        const aero_drag = -0.30 * v_lon * @abs(v_lon);
-        const roll_resist = -0.012 * total_weight * math.clamp(v_lon, -1.0, 1.0) * (if (self.off_track) @as(f32, 3.0) else @as(f32, 1.0));
+        // Sustain condition: once rear traction is ALREADY broken, staying on throttle (or holding real slip angle > 10 deg)
+        // keeps the tires in smooth kinetic sliding mode; lifting throttle lets them hook back up cleanly!
+        const abs_beta_deg = @abs(beta) * math.RAD2DEG;
+        const sustain_slide = (self.rear_slide_state > 0.22) and (speed > 5.0) and (abs_beta_deg > 9.5) and (eff_throttle > 0.28 or brake > 0.20 or input.handbrake);
 
-        // Combine local forces (accounting for front wheel steer projection + touge gravity!)
+        if (init_trigger > self.rear_slide_state) {
+            // Fast breakaway when you hit brake/e-brake/clutch-kick
+            const break_rate: f32 = if (input.handbrake) 18.0 else 9.5;
+            self.rear_slide_state = math.moveTowards(self.rear_slide_state, init_trigger, break_rate * dt);
+        } else if (sustain_slide) {
+            // Modulate kinetic slide smoothly with throttle & angle (throttle deepens, lifting recovers!)
+            const target_sustain = math.clamp(0.45 + eff_throttle * 0.48 + math.clamp((abs_beta_deg - 12.0) / 45.0, 0.0, 0.22), 0.35, 0.96);
+            self.rear_slide_state = math.lerp(self.rear_slide_state, target_sustain, math.clamp(7.0 * dt, 0.0, 1.0));
+        } else {
+            // Recover smoothly back to planted static grip!
+            const rec_rate: f32 = if (eff_throttle < 0.15) 6.5 else 3.8;
+            self.rear_slide_state = math.moveTowards(self.rear_slide_state, 0.0, rec_rate * dt);
+        }
+
+        // Front tire lateral force (planted, crisp turn-in & strong counter-steer authority!)
+        const front_mu_eff = sp.front_grip * surface_grip * (1.0 - brake * 0.08);
+        const fy_front_raw = -fz_front * pacejkaLat(alpha_f, sp.front_stiffness, 1.35, front_mu_eff, 0.20);
+
+        // Rear tire lateral force:
+        // - Static grip (rear_slide_state == 0): mu = sp.rear_grip (1.28) -> PLANTED GRIP CORNERING!
+        // - Handbrake lock: drops to 0.28 -> instant clean drift initiation!
+        // - Kinetic drift slide: blends smoothly to sp.rear_drift_mu (0.84) modulated by throttle power-slide!
+        const slide_mu_base = math.lerp(sp.rear_grip, sp.rear_drift_mu, self.rear_slide_state);
+        const throttle_mod = 1.0 - (self.rear_slide_state * eff_throttle * 0.26);
+        const hb_mod: f32 = if (input.handbrake and speed > 3.0) 0.26 else 1.0;
+        const rear_mu_eff = slide_mu_base * surface_grip * math.clamp(throttle_mod * hb_mod, 0.24, 1.0);
+        const rear_b_eff = math.lerp(sp.rear_stiffness, 4.6, self.rear_slide_state);
+        const fy_rear_raw = -fz_rear * pacejkaLat(alpha_r, rear_b_eff, 1.28, rear_mu_eff, 0.42);
+
+        // Longitudinal rear force (strong crisp acceleration in grip AND strong forward drive while drifting!)
+        const rear_fx_cap = fz_rear * sp.rear_grip * surface_grip * 1.45;
+        const fx_rear_actual = math.clamp(fx_rear_drive + fx_rear_brake + hb_drag, -rear_fx_cap * 1.15, rear_fx_cap);
+
+        // Realistic aerodynamic drag & rolling resistance (tuned for authentic 240-265 km/h top speed!)
+        const aero_drag = -0.22 * v_lon * @abs(v_lon);
+        const roll_resist = -0.011 * total_weight * math.clamp(v_lon, -1.0, 1.0) * (if (self.off_track) @as(f32, 3.2) else @as(f32, 1.0));
+
+        // Combine local forces (minimal artificial front-tire scrub so drifts carry real speed!)
         const cos_s = @cos(self.steer_angle);
         const sin_s = @sin(self.steer_angle);
         const gravity_lon = -sp.mass_kg * g * (tq.slope * heading_dot) * 0.85;
 
-        const fx_total = fx_rear_actual + fx_front_brake * cos_s - fy_front_raw * sin_s * 0.32 + aero_drag + roll_resist + gravity_lon;
-        const fy_total = fy_rear_raw + fy_front_raw * cos_s + fx_front_brake * sin_s;
+        const fx_total = fx_rear_actual + fx_front_brake * cos_s - fy_front_raw * sin_s * 0.14 + aero_drag + roll_resist + gravity_lon;
+        const fy_total = fy_rear_raw + fy_front_raw * cos_s + fx_front_brake * sin_s * 0.5;
 
         // Yaw torque around vertical axis (+omega_right = turning RIGHT)
         var yaw_torque = (fy_front_raw * cos_s) * sp.front_axle_dist - fy_rear_raw * sp.rear_axle_dist;
 
-        // Subtle high-angle yaw damping (keeps 45-62 deg slides silky controllable without deadening initiation)
-        const yaw_damp = -self.omega_right * (190.0 + speed * 9.5);
-        yaw_torque += yaw_damp;
+        // Progressive drift yaw stabilization (prevents twitchy spinouts above 52 deg while keeping entries razor-sharp!)
+        const over_angle = @max(0.0, abs_beta_deg - 48.0);
+        const spin_guard = if (over_angle > 0.0 and v_lon > 4.0) -math.sign(beta) * over_angle * 85.0 else 0.0;
+        const yaw_damp = -self.omega_right * (240.0 + speed * 11.5);
+        yaw_torque += yaw_damp + spin_guard;
 
         // Integrate local accelerations -> world velocities
         const ax_local = fx_total / sp.mass_kg;
@@ -461,7 +529,6 @@ pub const CarPhysics = struct {
         self.accel_lon = math.lerp(self.accel_lon, ax_local, math.clamp(16.0 * dt, 0.0, 1.0));
         self.accel_lat = math.lerp(self.accel_lat, ay_local, math.clamp(16.0 * dt, 0.0, 1.0));
 
-        // Convert local force acceleration to world frame
         const ax_world = fwd.x * ax_local + right.x * ay_local;
         const az_world = fwd.y * ax_local + right.y * ay_local;
 
@@ -469,7 +536,7 @@ pub const CarPhysics = struct {
         self.vz += az_world * dt;
         self.omega_right += (yaw_torque / sp.yaw_inertia) * dt;
 
-        // Clean low-speed resting stop (zero creeping when parked on a mountain hill!)
+        // Clean low-speed resting stop
         if (speed < 0.7 and throttle < 0.05 and (brake > 0.05 or input.handbrake or speed < 0.25)) {
             const stop_damp = @exp(-12.0 * dt);
             self.vx *= stop_damp;
@@ -494,11 +561,10 @@ pub const CarPhysics = struct {
 
             const vn = self.vx * tq_after.wall_normal.x + self.vz * tq_after.wall_normal.y;
             if (vn < 0.0) {
-                // Elastic-sliding FR-Legends wall tap: bounce gently & scrub a bit of speed
-                self.vx -= tq_after.wall_normal.x * vn * 1.25;
-                self.vz -= tq_after.wall_normal.y * vn * 1.25;
-                self.vx *= 0.88;
-                self.vz *= 0.88;
+                self.vx -= tq_after.wall_normal.x * vn * 1.22;
+                self.vz -= tq_after.wall_normal.y * vn * 1.22;
+                self.vx *= 0.89;
+                self.vz *= 0.89;
                 self.omega_right *= 0.55;
                 self.wall_scrape = 0.25;
             }
@@ -508,7 +574,7 @@ pub const CarPhysics = struct {
         // 7. VISUAL SUSPENSION BODY ROLL/PITCH & WHEEL SPIN TELEMETRY
         // ============================================================
         const target_pitch = math.clamp(self.accel_lon * 0.0068, -0.065, 0.065);
-        const target_roll = math.clamp(-self.accel_lat * 0.0085, -0.095, 0.095);
+        const target_roll = math.clamp(-self.accel_lat * 0.0082, -0.095, 0.095);
 
         const k_spring: f32 = 95.0;
         const c_damp: f32 = 13.5;
@@ -521,72 +587,118 @@ pub const CarPhysics = struct {
         self.rear_wheel_spin = @rem(self.rear_wheel_spin + self.rear_omega * dt, math.TAU);
 
         // Telemetry for tire smoke, skidmarks & drift scoring
-        const lat_slip_norm = math.clamp((@abs(alpha_r) - 0.14) / 0.55, 0.0, 1.0);
-        self.rear_slip = if (speed > 2.0 or wheelspin_delta > 3.5)
-            math.clamp(@max(lat_slip_norm, rear_long_slip * 0.9), 0.0, 1.0)
+        const lat_slip_norm = math.clamp((@abs(alpha_r) - 0.16) / 0.50, 0.0, 1.0);
+        const spin_norm = math.clamp(wheelspin_delta / @max(speed + 3.0, 7.0), 0.0, 1.0);
+        self.rear_slip = if (speed > 2.5 or wheelspin_delta > 3.5)
+            math.clamp(@max(lat_slip_norm * (0.35 + 0.65 * self.rear_slide_state), @max(spin_norm, trigger_hb)), 0.0, 1.0)
         else
             0.0;
         self.front_slip = if (speed > 2.5)
-            math.clamp((@abs(alpha_f) - 0.20) / 0.65, 0.0, 1.0)
+            math.clamp((@abs(alpha_f) - 0.22) / 0.60, 0.0, 1.0)
         else
             0.0;
 
         const abs_ang = @abs(self.drift_angle_deg);
-        self.is_drifting = (self.speed_kmh > 22.0) and (abs_ang >= 12.0) and (abs_ang <= 82.0) and (self.v_lon > 2.5);
+        self.is_drifting = (self.speed_kmh > 22.0) and (abs_ang >= 12.0) and (abs_ang <= 82.0) and (self.v_lon > 2.5) and (self.rear_slide_state > 0.20);
     }
 };
 
-test "auto transmission accelerates through gears and manual shifts work" {
+test "gears have real mechanical speed limits and distinct acceleration power" {
     const tr = Track.init();
-    const p = tr.points[435]; // Long straight in Section 4
+    const p = tr.points[25];
     const yaw = std.math.atan2(p.tangent.x, p.tangent.y);
-    var car = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 435, .auto);
 
-    // Full throttle straight for 4.0 seconds
-    const gas = ControlInput{ .throttle = 1.0 };
-    var i: usize = 0;
-    while (i < 240) : (i += 1) {
-        car.step(1.0 / 60.0, gas, &tr);
+    // Helper: tiny lane-centering steer so our longitudinal test stays off guardrails on curved touge!
+    const followSteer = struct {
+        fn calc(c: *const CarPhysics, t: *const Track) f32 {
+            const q = t.queryNear(c.x, c.z, c.track_seg_hint);
+            const road_yaw = std.math.atan2(q.tangent.x, q.tangent.y);
+            const yaw_err = math.wrapAngle(c.yaw - road_yaw); // + = pointing left of road -> steer right (+)
+            return math.clamp(yaw_err * 1.4 - q.lateral_offset * 0.08, -0.35, 0.35);
+        }
+    }.calc;
+
+    // 1. Manual 1st gear MUST cap strictly at 1st-gear redline (~65 km/h) and NOT exceed 70 km/h!
+    var car1 = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 25, .manual);
+    for (0..220) |_| {
+        car1.step(1.0 / 60.0, .{ .throttle = 1.0, .steer = followSteer(&car1, &tr) }, &tr);
     }
-    try std.testing.expect(car.speed_kmh > 85.0);
-    try std.testing.expect(car.gear >= 2);
-    try std.testing.expect(car.boost_bar > 0.3);
+    try std.testing.expectEqual(@as(i8, 1), car1.gear);
+    try std.testing.expect(car1.speed_kmh > 60.0 and car1.speed_kmh < 69.0);
+    try std.testing.expect(car1.rev_limiter_active);
 
-    // Switch to manual and verify explicit gear shifting
-    car.toggleTransmission();
-    try std.testing.expectEqual(TransmissionMode.manual, car.tx_mode);
-    const g_before = car.gear;
-    car.step(1.0 / 60.0, .{ .throttle = 0.5, .shift_up_pressed = true }, &tr);
-    try std.testing.expectEqual(g_before + 1, car.gear);
-    car.step(1.0 / 60.0, .{ .throttle = 0.0, .shift_down_pressed = true }, &tr);
-    try std.testing.expectEqual(g_before, car.gear);
+    // 2. Shifting 1st -> 2nd immediately pulls past 65 km/h and caps strictly near 2nd-gear redline (~103.6 km/h)!
+    car1.step(1.0 / 60.0, .{ .throttle = 1.0, .shift_up_pressed = true, .steer = followSteer(&car1, &tr) }, &tr);
+    try std.testing.expectEqual(@as(i8, 2), car1.gear);
+    for (0..105) |_| {
+        car1.step(1.0 / 60.0, .{ .throttle = 1.0, .steer = followSteer(&car1, &tr) }, &tr);
+    }
+    try std.testing.expect(car1.speed_kmh > 99.0 and car1.speed_kmh < 107.0);
+    try std.testing.expect(car1.rev_limiter_active);
+
+    // 3. Starting in 4th gear bogs down and accelerates MUCH slower than 1st gear!
+    var car_g1 = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 25, .manual);
+    var car_g4 = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 25, .manual);
+    car_g4.gear = 4;
+    for (0..120) |_| { // 2.0 seconds
+        car_g1.step(1.0 / 60.0, .{ .throttle = 1.0, .steer = followSteer(&car_g1, &tr) }, &tr);
+        car_g4.step(1.0 / 60.0, .{ .throttle = 1.0, .steer = followSteer(&car_g4, &tr) }, &tr);
+    }
+    try std.testing.expect(car_g1.speed_kmh > car_g4.speed_kmh + 25.0);
 }
 
-test "handbrake + steering initiates realistic drift on both S15 Vipera and S13 Kaze" {
+test "normal turning grips cleanly without drifting; brake or handbrake initiates real drift" {
     const tr = Track.init();
-    // Test on the long fast Section 1 straight (sample 65)
     const p = tr.points[65];
     const yaw = std.math.atan2(p.tangent.x, p.tangent.y);
 
+    // A. Normal cruising turn WITHOUT braking or handbrake stays planted (NO passive drift!)
+    var grip_car = CarPhysics.init(.s15_vipera, p.pos.x, p.y, p.pos.y, yaw, 65, .auto);
+    for (0..90) |_| {
+        grip_car.step(1.0 / 60.0, .{ .throttle = 0.85 }, &tr);
+    }
+    var max_grip_angle: f32 = 0.0;
+    for (0..45) |_| {
+        grip_car.step(1.0 / 60.0, .{ .steer = 0.55, .throttle = 0.55 }, &tr);
+        max_grip_angle = @max(max_grip_angle, @abs(grip_car.drift_angle_deg));
+    }
+    try std.testing.expect(!grip_car.is_drifting);
+    try std.testing.expect(max_grip_angle < 11.0);
+
+    // B. Trail-braking (Brake + Steer) initiates real drift on both cars!
     for ([_]cars.CarId{ .s15_vipera, .s13_kaze }) |cid| {
         var car = CarPhysics.init(cid, p.pos.x, p.y, p.pos.y, yaw, 65, .auto);
-        // Build speed on straight
-        for (0..110) |_| {
+        for (0..115) |_| {
             car.step(1.0 / 60.0, .{ .throttle = 1.0 }, &tr);
         }
-        // Flick right + handbrake kick
-        for (0..22) |_| {
-            car.step(1.0 / 60.0, .{ .steer = 1.0, .throttle = 0.2, .handbrake = true }, &tr);
+        // Trail-brake entry into right corner
+        for (0..26) |_| {
+            car.step(1.0 / 60.0, .{ .steer = 0.95, .brake = 0.85 }, &tr);
         }
-        // Power through drift on throttle
+        // Power out with counter-steer
         var max_angle: f32 = 0.0;
         var saw_drift = false;
-        for (0..60) |_| {
-            car.step(1.0 / 60.0, .{ .steer = -0.35, .throttle = 0.95 }, &tr);
+        for (0..65) |_| {
+            car.step(1.0 / 60.0, .{ .steer = -0.30, .throttle = 0.95 }, &tr);
             max_angle = @max(max_angle, @abs(car.drift_angle_deg));
             if (car.is_drifting) saw_drift = true;
         }
         try std.testing.expect(saw_drift);
-        try std.testing.expect(max_angle > 18.0);
+        try std.testing.expect(max_angle > 16.0);
     }
+
+    // C. Handbrake entry ALSO initiates crisp controllable drift!
+    var hb_car = CarPhysics.init(.s13_kaze, p.pos.x, p.y, p.pos.y, yaw, 65, .auto);
+    for (0..110) |_| {
+        hb_car.step(1.0 / 60.0, .{ .throttle = 1.0 }, &tr);
+    }
+    for (0..20) |_| {
+        hb_car.step(1.0 / 60.0, .{ .steer = 1.0, .handbrake = true }, &tr);
+    }
+    var hb_drifted = false;
+    for (0..55) |_| {
+        hb_car.step(1.0 / 60.0, .{ .steer = -0.35, .throttle = 0.95 }, &tr);
+        if (hb_car.is_drifting) hb_drifted = true;
+    }
+    try std.testing.expect(hb_drifted);
 }

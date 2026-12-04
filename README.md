@@ -31,8 +31,8 @@ Strictly two cars, renamed cleanly to avoid any copyright issues, each with besp
 
 | Car | Chassis Style | Engine | Gearbox | Power | Weight | Max Lock |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Kuroda S15 Vipera** | Sleek widebody late-90s coupe, cyan/crimson livery, tall GT wing | `KR20-DET 2.0T` | **6-Speed** Close-Ratio | 265 HP | 1240 kg | 60° |
-| **Kuroda S13 Kaze** | Classic boxy 90s notchback, two-tone jade/gunmetal livery, ducktail lip | `KR18-DET 1.9T` | **5-Speed** Street/Drift | 230 HP | 1125 kg | 62° |
+| **Kuroda S15 Vipera** | Sleek widebody late-90s coupe, cyan/crimson livery, tall GT wing | `KR20-DET 2.0T` | **6-Speed** Close-Ratio | 420 HP | 1230 kg | 62° |
+| **Kuroda S13 Kaze** | Classic boxy 90s notchback, two-tone jade/gunmetal livery, ducktail lip | `KR18-DET 1.9T` | **5-Speed** Street/Drift | 375 HP | 1115 kg | 64° |
 
 ---
 
@@ -55,7 +55,7 @@ Running at a deterministic **240 Hz fixed substep** (4 substeps per 60 FPS frame
 - **Steering (Bottom-Left)**: Switch live between **Interactive Virtual Steering Wheel** (with rotating red alignment marker) and **Left / Right (`<` / `>`) Touch Buttons** via `STR:WHEEL / STR:BTNS`.
 - **Pedals (Bottom-Right)**: **GAS** pedal, **BRK** (Brake / Reverse) pedal, and crimson **E-BRK** (Hydraulic Handbrake) lever.
 - **Gearbox**: Tap **`GEAR:AUTO / GEAR:MANUAL`** anytime in Garage or while driving. In `MANUAL` mode, **`+ UP`** and **`- DN`** shift paddles appear right above the pedals.
-- **Settings (`SETTINGS` in Garage / `SET` in HUD)**: Interactive sliders for **Steering Sensitivity (`0.40x`–`2.00x`)** and **Camera FOV (`45°`–`85°` with live 3D preview)**, plus quick `GEAR` / `STEER` toggles and `RESET`.
+- **Settings (`SETTINGS` in Garage / `SET` in HUD)**: Interactive sliders for **Steering Sensitivity (`0.40x`–`2.00x`)** and **Camera FOV (`45°`–`85°` with live 3D preview)**, **`EDIT CONTROLS LAYOUT`** (freely drag & resize every steering control, pedal, handbrake, and shift paddle anywhere on screen), plus quick `GEAR` / `STEER` toggles and `RESET`.
 - **Quick HUD**: `CAM` (Drift Follow / Tight Chase / Hood Cam), `RESET`, `SET`, and `GARAGE`.
 
 ### Desktop Keyboard Controls (WebGL Preview)

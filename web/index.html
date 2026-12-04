@@ -304,11 +304,50 @@
         resize();
         wasm.game_init(canvas.width, canvas.height);
 
+        // Restore saved settings & custom control positions from localStorage
+        const STORAGE_KEY = 'iwannadrift_cfg_v1';
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+          if (saved) {
+            if (typeof saved.sens === 'number') wasm.game_set_sensitivity(saved.sens);
+            if (typeof saved.fov === 'number') wasm.game_set_fov(saved.fov);
+            if (Array.isArray(saved.ctrls)) {
+              for (let i = 0; i < Math.min(8, saved.ctrls.length); i++) {
+                const c = saved.ctrls[i];
+                if (c) wasm.game_set_ctrl_slot(i, c.h ? 1 : 0, c.x, c.y, c.s);
+              }
+            }
+          }
+        } catch (_) {}
+
+        function savePrefs() {
+          try {
+            const ctrls = [];
+            for (let i = 0; i < 8; i++) {
+              ctrls.push({
+                h: wasm.game_get_ctrl_has_pos(i),
+                x: wasm.game_get_ctrl_nx(i),
+                y: wasm.game_get_ctrl_ny(i),
+                s: wasm.game_get_ctrl_scale(i),
+              });
+            }
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+              sens: wasm.game_get_sensitivity(),
+              fov: wasm.game_get_fov(),
+              ctrls,
+            }));
+          } catch (_) {}
+        }
+
+        let prevOpen = 0;
         let last = performance.now();
         function frame(now) {
           const dt = Math.min((now - last) / 1000, 0.05);
           last = now;
           wasm.game_step_and_render(dt > 0 ? dt : 1 / 60);
+          const curOpen = (wasm.game_get_settings_open() || wasm.game_get_edit_controls_open()) ? 1 : 0;
+          if (prevOpen === 1 && curOpen === 0) savePrefs();
+          prevOpen = curOpen;
           updateAudio();
           requestAnimationFrame(frame);
         }

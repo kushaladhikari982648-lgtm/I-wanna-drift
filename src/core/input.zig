@@ -8,6 +8,40 @@ pub const SteerStyle = enum(u8) {
     buttons = 1,
 };
 
+pub const ControlSlot = enum(u8) {
+    wheel = 0,
+    steer_left = 1,
+    steer_right = 2,
+    gas = 3,
+    brake = 4,
+    handbrake = 5,
+    shift_up = 6,
+    shift_down = 7,
+
+    pub const COUNT: usize = 8;
+
+    pub fn label(self: ControlSlot) []const u8 {
+        return switch (self) {
+            .wheel => "STEER WHEEL",
+            .steer_left => "STEER LEFT",
+            .steer_right => "STEER RIGHT",
+            .gas => "GAS PEDAL",
+            .brake => "BRAKE PEDAL",
+            .handbrake => "E-BRAKE",
+            .shift_up => "SHIFT + UP",
+            .shift_down => "SHIFT - DN",
+        };
+    }
+};
+
+/// Per-control normalized custom position & size override (adapts cleanly to any screen aspect!).
+pub const ControlCustom = struct {
+    has_pos: bool = false,
+    nx: f32 = 0.5, // normalized screen center X (0..1)
+    ny: f32 = 0.5, // normalized screen center Y (0..1)
+    scale: f32 = 1.0, // 0.65 .. 1.50
+};
+
 pub const Rect = struct {
     x: f32,
     y: f32,
@@ -37,12 +71,23 @@ pub const TouchPoint = struct {
     just_pressed: bool = false,
 };
 
+inline fn applyRectCustom(base: Rect, c: ControlCustom, screen_w: f32, screen_h: f32) Rect {
+    const sc = math.clamp(c.scale, 0.65, 1.50);
+    const nw = base.w * sc;
+    const nh = base.h * sc;
+    const target_cx = if (c.has_pos) c.nx * screen_w else base.cx();
+    const target_cy = if (c.has_pos) c.ny * screen_h else base.cy();
+    const x = math.clamp(target_cx - nw * 0.5, 6.0, @max(6.0, screen_w - nw - 6.0));
+    const y = math.clamp(target_cy - nh * 0.5, 6.0, @max(6.0, screen_h - nh - 6.0));
+    return .{ .x = x, .y = y, .w = nw, .h = nh };
+}
+
 /// Computed screen-space layout for all touch controls (origin top-left, pixels).
 pub const HudLayout = struct {
     w: f32,
     h: f32,
 
-    // Driving controls
+    // Driving controls (respect user's custom drag positions & sizes!)
     wheel_cx: f32,
     wheel_cy: f32,
     wheel_r: f32,
@@ -78,39 +123,73 @@ pub const HudLayout = struct {
     fov_slider_rect: Rect,
     set_tx_rect: Rect,
     set_steer_rect: Rect,
+    set_edit_controls_rect: Rect,
     set_reset_rect: Rect,
     set_close_rect: Rect,
 
-    pub fn compute(width: f32, height: f32) HudLayout {
+    // Control Layout Editor Floating Top Bar
+    edit_bar_rect: Rect,
+    edit_size_dn_rect: Rect,
+    edit_size_up_rect: Rect,
+    edit_steer_rect: Rect,
+    edit_reset_rect: Rect,
+    edit_done_rect: Rect,
+
+    pub fn slotRect(self: HudLayout, slot: ControlSlot) Rect {
+        return switch (slot) {
+            .wheel => .{
+                .x = self.wheel_cx - self.wheel_r,
+                .y = self.wheel_cy - self.wheel_r,
+                .w = self.wheel_r * 2.0,
+                .h = self.wheel_r * 2.0,
+            },
+            .steer_left => self.steer_left_rect,
+            .steer_right => self.steer_right_rect,
+            .gas => self.gas_rect,
+            .brake => self.brake_rect,
+            .handbrake => self.handbrake_rect,
+            .shift_up => self.shift_up_rect,
+            .shift_down => self.shift_down_rect,
+        };
+    }
+
+    pub fn compute(width: f32, height: f32, custom: *const [ControlSlot.COUNT]ControlCustom) HudLayout {
         const w = @max(width, 320.0);
         const h = @max(height, 240.0);
-        const u = @min(w / 16.0, h / 9.0); // responsive layout unit (~80px at 1280x720)
+        const u = @min(w / 16.0, h / 9.0);
         const pad = u * 0.35;
 
-        // Bottom-left: Steering Wheel & Steer Arrows
-        const wheel_r = u * 1.48;
-        const wheel_cx = pad + wheel_r + u * 0.25;
-        const wheel_cy = h - pad - wheel_r - u * 0.15;
+        // Default bottom-left: Steering Wheel & Steer Arrows
+        const def_wheel_r = u * 1.48;
+        const def_wheel_cx = pad + def_wheel_r + u * 0.25;
+        const def_wheel_cy = h - pad - def_wheel_r - u * 0.15;
+
+        const wc = custom[@intFromEnum(ControlSlot.wheel)];
+        const wheel_r = def_wheel_r * math.clamp(wc.scale, 0.65, 1.50);
+        const wheel_cx = math.clamp(if (wc.has_pos) wc.nx * w else def_wheel_cx, wheel_r + 6.0, @max(wheel_r + 6.0, w - wheel_r - 6.0));
+        const wheel_cy = math.clamp(if (wc.has_pos) wc.ny * h else def_wheel_cy, wheel_r + 6.0, @max(wheel_r + 6.0, h - wheel_r - 6.0));
 
         const btn_w = u * 1.65;
         const btn_h = u * 1.55;
-        const steer_left_rect = Rect{
+        const def_sl = Rect{
             .x = pad + u * 0.1,
             .y = h - pad - btn_h - u * 0.25,
             .w = btn_w,
             .h = btn_h,
         };
-        const steer_right_rect = Rect{
-            .x = steer_left_rect.x + btn_w + u * 0.28,
-            .y = steer_left_rect.y,
+        const def_sr = Rect{
+            .x = def_sl.x + btn_w + u * 0.28,
+            .y = def_sl.y,
             .w = btn_w,
             .h = btn_h,
         };
+        const steer_left_rect = applyRectCustom(def_sl, custom[@intFromEnum(ControlSlot.steer_left)], w, h);
+        const steer_right_rect = applyRectCustom(def_sr, custom[@intFromEnum(ControlSlot.steer_right)], w, h);
 
-        // Bottom-right: Gas pedal (far right), Brake pedal (beside gas), Handbrake lever (beside/above brake)
+        // Default bottom-right: Gas, Brake, Handbrake, Manual Shift Paddles
         const gas_w = u * 1.38;
         const gas_h = u * 2.55;
-        const gas_rect = Rect{
+        const def_gas = Rect{
             .x = w - pad - gas_w - u * 0.1,
             .y = h - pad - gas_h - u * 0.15,
             .w = gas_w,
@@ -119,8 +198,8 @@ pub const HudLayout = struct {
 
         const brake_w = u * 1.48;
         const brake_h = u * 1.78;
-        const brake_rect = Rect{
-            .x = gas_rect.x - brake_w - u * 0.32,
+        const def_brake = Rect{
+            .x = def_gas.x - brake_w - u * 0.32,
             .y = h - pad - brake_h - u * 0.15,
             .w = brake_w,
             .h = brake_h,
@@ -128,28 +207,33 @@ pub const HudLayout = struct {
 
         const hb_w = u * 1.32;
         const hb_h = u * 1.28;
-        const handbrake_rect = Rect{
-            .x = brake_rect.x - hb_w - u * 0.30,
+        const def_hb = Rect{
+            .x = def_brake.x - hb_w - u * 0.30,
             .y = h - pad - hb_h - u * 0.22,
             .w = hb_w,
             .h = hb_h,
         };
 
-        // Manual shift paddles (+ above Gas, - above Brake)
         const sh_w = u * 1.22;
         const sh_h = u * 0.96;
-        const shift_up_rect = Rect{
-            .x = gas_rect.x + (gas_w - sh_w) * 0.5,
-            .y = gas_rect.y - sh_h - u * 0.25,
+        const def_sh_up = Rect{
+            .x = def_gas.x + (gas_w - sh_w) * 0.5,
+            .y = def_gas.y - sh_h - u * 0.25,
             .w = sh_w,
             .h = sh_h,
         };
-        const shift_down_rect = Rect{
-            .x = brake_rect.x + (brake_w - sh_w) * 0.5,
-            .y = brake_rect.y - sh_h - u * 0.25,
+        const def_sh_dn = Rect{
+            .x = def_brake.x + (brake_w - sh_w) * 0.5,
+            .y = def_brake.y - sh_h - u * 0.25,
             .w = sh_w,
             .h = sh_h,
         };
+
+        const gas_rect = applyRectCustom(def_gas, custom[@intFromEnum(ControlSlot.gas)], w, h);
+        const brake_rect = applyRectCustom(def_brake, custom[@intFromEnum(ControlSlot.brake)], w, h);
+        const handbrake_rect = applyRectCustom(def_hb, custom[@intFromEnum(ControlSlot.handbrake)], w, h);
+        const shift_up_rect = applyRectCustom(def_sh_up, custom[@intFromEnum(ControlSlot.shift_up)], w, h);
+        const shift_down_rect = applyRectCustom(def_sh_dn, custom[@intFromEnum(ControlSlot.shift_down)], w, h);
 
         // Top-right HUD quick toggles
         const top_h = u * 0.68;
@@ -163,7 +247,7 @@ pub const HudLayout = struct {
         const tx_toggle_rect = Rect{ .x = pad, .y = top_y, .w = u * 2.15, .h = top_h };
         const steer_style_rect = Rect{ .x = tx_toggle_rect.x + tx_toggle_rect.w + u * 0.18, .y = top_y, .w = u * 2.15, .h = top_h };
 
-        // Garage / Title Screen UI (left panel for branding & car cards, bottom-right DRIFT + SETTINGS!)
+        // Garage / Title Screen UI
         const card_w = u * 3.85;
         const card_h = u * 1.08;
         const card_x = pad + u * 0.2;
@@ -191,26 +275,44 @@ pub const HudLayout = struct {
             .h = u * 0.92,
         };
 
-        // Centered Settings Modal Panel (wide finger-friendly sliders!)
-        const sp_w = u * 8.4;
-        const sp_h = u * 6.3;
+        // Centered Settings Modal Panel (with Sliders + Edit Controls button!)
+        const sp_w = u * 8.6;
+        const sp_h = u * 7.25;
         const sp_x = (w - sp_w) * 0.5;
         const sp_y = (h - sp_h) * 0.5;
         const settings_panel_rect = Rect{ .x = sp_x, .y = sp_y, .w = sp_w, .h = sp_h };
 
         const sl_pad = u * 0.65;
         const sl_w = sp_w - sl_pad * 2.0;
-        const sl_h = u * 0.78;
-        const sens_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 1.48, .w = sl_w, .h = sl_h };
-        const fov_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 2.86, .w = sl_w, .h = sl_h };
+        const sl_h = u * 0.72;
+        const sens_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 1.38, .w = sl_w, .h = sl_h };
+        const fov_slider_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 2.66, .w = sl_w, .h = sl_h };
 
-        const set_btn_w = (sl_w - u * 0.35) * 0.5;
-        const set_btn_h = u * 0.78;
-        const set_tx_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 4.02, .w = set_btn_w, .h = set_btn_h };
-        const set_steer_rect = Rect{ .x = sp_x + sl_pad + set_btn_w + u * 0.35, .y = set_tx_rect.y, .w = set_btn_w, .h = set_btn_h };
+        const set_btn_w = (sl_w - u * 0.32) * 0.5;
+        const set_btn_h = u * 0.76;
+        const set_tx_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 3.74, .w = set_btn_w, .h = set_btn_h };
+        const set_steer_rect = Rect{ .x = sp_x + sl_pad + set_btn_w + u * 0.32, .y = set_tx_rect.y, .w = set_btn_w, .h = set_btn_h };
 
-        const set_reset_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + sp_h - u * 1.12, .w = u * 2.55, .h = u * 0.82 };
-        const set_close_rect = Rect{ .x = sp_x + sp_w - sl_pad - u * 3.10, .y = set_reset_rect.y, .w = u * 3.10, .h = u * 0.82 };
+        // Full-width prominent EDIT CONTROLS LAYOUT button!
+        const set_edit_controls_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + u * 4.74, .w = sl_w, .h = u * 0.84 };
+
+        const set_reset_rect = Rect{ .x = sp_x + sl_pad, .y = sp_y + sp_h - u * 1.10, .w = u * 2.60, .h = u * 0.80 };
+        const set_close_rect = Rect{ .x = sp_x + sp_w - sl_pad - u * 3.15, .y = set_reset_rect.y, .w = u * 3.15, .h = u * 0.80 };
+
+        // Control Editor Floating Top Toolbar (leaves 80%+ of screen wide open for dragging!)
+        const eb_w = @min(w - pad * 2.0, u * 12.6);
+        const eb_h = u * 1.32;
+        const eb_x = (w - eb_w) * 0.5;
+        const eb_y = pad * 0.45;
+        const edit_bar_rect = Rect{ .x = eb_x, .y = eb_y, .w = eb_w, .h = eb_h };
+
+        const ebtn_y = eb_y + u * 0.50;
+        const ebtn_h = u * 0.68;
+        const edit_size_dn_rect = Rect{ .x = eb_x + u * 0.24, .y = ebtn_y, .w = u * 1.55, .h = ebtn_h };
+        const edit_size_up_rect = Rect{ .x = edit_size_dn_rect.x + edit_size_dn_rect.w + u * 0.16, .y = ebtn_y, .w = u * 1.55, .h = ebtn_h };
+        const edit_steer_rect = Rect{ .x = edit_size_up_rect.x + edit_size_up_rect.w + u * 0.26, .y = ebtn_y, .w = u * 2.35, .h = ebtn_h };
+        const edit_done_rect = Rect{ .x = eb_x + eb_w - u * 0.24 - u * 2.05, .y = ebtn_y, .w = u * 2.05, .h = ebtn_h };
+        const edit_reset_rect = Rect{ .x = edit_done_rect.x - u * 0.18 - u * 1.85, .y = ebtn_y, .w = u * 1.85, .h = ebtn_h };
 
         return .{
             .w = w,
@@ -243,8 +345,15 @@ pub const HudLayout = struct {
             .fov_slider_rect = fov_slider_rect,
             .set_tx_rect = set_tx_rect,
             .set_steer_rect = set_steer_rect,
+            .set_edit_controls_rect = set_edit_controls_rect,
             .set_reset_rect = set_reset_rect,
             .set_close_rect = set_close_rect,
+            .edit_bar_rect = edit_bar_rect,
+            .edit_size_dn_rect = edit_size_dn_rect,
+            .edit_size_up_rect = edit_size_up_rect,
+            .edit_steer_rect = edit_steer_rect,
+            .edit_reset_rect = edit_reset_rect,
+            .edit_done_rect = edit_done_rect,
         };
     }
 };
@@ -269,6 +378,16 @@ pub const InputManager = struct {
     keys: KeyState = .{},
     steer_style: SteerStyle = .wheel,
 
+    // User's custom draggable HUD layout (persists across Garage <-> Driving!)
+    custom_controls: [ControlSlot.COUNT]ControlCustom = @splat(.{}),
+
+    // Control Editor drag & selection state
+    editor_selected: ControlSlot = .gas,
+    editor_drag_slot: i8 = -1,
+    editor_drag_pointer_id: i32 = -1,
+    editor_drag_off_x: f32 = 0.0,
+    editor_drag_off_y: f32 = 0.0,
+
     // Active touch visual feedback states for HUD rendering
     ui_steer_val: f32 = 0.0,
     ui_gas_pressed: bool = false,
@@ -277,13 +396,23 @@ pub const InputManager = struct {
     ui_shift_up_flash: f32 = 0.0,
     ui_shift_down_flash: f32 = 0.0,
 
-    // Which touch pointer currently owns the steering wheel or an active settings slider
+    // Active pointer ownership for Steering Wheel & Settings Sliders
     wheel_pointer_id: i32 = -1,
     slider_pointer_id: i32 = -1,
     active_slider: u8 = 0, // 0=none, 1=sensitivity, 2=fov
 
+    pub fn resetCustomControls(self: *InputManager) void {
+        self.custom_controls = @splat(.{});
+        self.editor_drag_slot = -1;
+        self.editor_drag_pointer_id = -1;
+    }
+
+    pub fn adjustSelectedScale(self: *InputManager, delta: f32) void {
+        const idx = @intFromEnum(self.editor_selected);
+        self.custom_controls[idx].scale = math.clamp(self.custom_controls[idx].scale + delta, 0.65, 1.50);
+    }
+
     pub fn onTouchDown(self: *InputManager, id: i32, x: f32, y: f32) void {
-        // Update existing or grab free slot
         for (&self.touches) |*t| {
             if (t.active and t.id == id) {
                 t.x = x;
@@ -332,6 +461,10 @@ pub const InputManager = struct {
                     self.slider_pointer_id = -1;
                     self.active_slider = 0;
                 }
+                if (self.editor_drag_pointer_id == id) {
+                    self.editor_drag_pointer_id = -1;
+                    self.editor_drag_slot = -1;
+                }
                 return;
             }
         }
@@ -359,7 +492,6 @@ pub const InputManager = struct {
 
     /// Interactive finger/mouse slider drag helper (returns updated normalized 0..1 if dragged).
     pub fn updateSlider(self: *InputManager, slider_id: u8, rect: Rect) ?f32 {
-        // Generous vertical grab padding so thumbs catch sliders easily on mobile
         const grab = Rect{
             .x = rect.x - 14.0,
             .y = rect.y - 12.0,
@@ -379,6 +511,55 @@ pub const InputManager = struct {
         return null;
     }
 
+    /// Interactive Control Layout Editor drag handler — lets user pick up & move any control freely!
+    pub fn updateControlEditorDrag(self: *InputManager, layout: HudLayout) bool {
+        var changed = false;
+        for (self.touches) |t| {
+            if (!t.active) continue;
+
+            // Start dragging a control on touch-down (skip touches inside top toolbar!)
+            if (self.editor_drag_slot == -1 and t.just_pressed and !layout.edit_bar_rect.contains(t.x, t.y)) {
+                // Check visible controls in priority order (smaller buttons first so overlapping buttons are easy to grab!)
+                const order = [_]ControlSlot{
+                    .shift_up,
+                    .shift_down,
+                    .handbrake,
+                    .brake,
+                    .gas,
+                    .steer_left,
+                    .steer_right,
+                    .wheel,
+                };
+                for (order) |slot| {
+                    if (slot == .wheel and self.steer_style != .wheel) continue;
+                    if ((slot == .steer_left or slot == .steer_right) and self.steer_style != .buttons) continue;
+
+                    const r = layout.slotRect(slot);
+                    if (r.contains(t.x, t.y)) {
+                        self.editor_selected = slot;
+                        self.editor_drag_slot = @intCast(@intFromEnum(slot));
+                        self.editor_drag_pointer_id = t.id;
+                        self.editor_drag_off_x = r.cx() - t.x;
+                        self.editor_drag_off_y = r.cy() - t.y;
+                        break;
+                    }
+                }
+            }
+
+            // Smoothly drag active control to finger/cursor position!
+            if (self.editor_drag_slot >= 0 and self.editor_drag_pointer_id == t.id) {
+                const idx: usize = @intCast(self.editor_drag_slot);
+                const new_cx = t.x + self.editor_drag_off_x;
+                const new_cy = t.y + self.editor_drag_off_y;
+                self.custom_controls[idx].has_pos = true;
+                self.custom_controls[idx].nx = math.clamp(new_cx / @max(layout.w, 1.0), 0.02, 0.98);
+                self.custom_controls[idx].ny = math.clamp(new_cy / @max(layout.h, 1.0), 0.05, 0.96);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     pub fn buildDrivingInput(
         self: *InputManager,
         dt: f32,
@@ -396,7 +577,6 @@ pub const InputManager = struct {
         var brake_t = false;
         var hb_t = false;
 
-        // Check active wheel pointer first
         if (self.steer_style == .wheel) {
             for (self.touches) |t| {
                 if (!t.active) continue;
@@ -407,7 +587,6 @@ pub const InputManager = struct {
                     self.wheel_pointer_id = t.id;
                 }
                 if (self.wheel_pointer_id == t.id) {
-                    // Steering sensitivity scales how quickly wheel drag reaches full lock!
                     steer_touch = math.clamp((dx / (layout.wheel_r * 0.85)) * sensitivity, -1.0, 1.0);
                     has_steer_touch = true;
                 }
@@ -427,7 +606,6 @@ pub const InputManager = struct {
             }
         }
 
-        // Pedals, Handbrake, and Manual Shift Paddles
         for (self.touches) |t| {
             if (!t.active) continue;
             if (t.id == self.wheel_pointer_id) continue;
@@ -448,7 +626,6 @@ pub const InputManager = struct {
             }
         }
 
-        // Merge keyboard controls cleanly (for web preview & hardware keyboards)
         var steer_kb: f32 = 0.0;
         if (self.keys.left) steer_kb -= 1.0;
         if (self.keys.right) steer_kb += 1.0;
