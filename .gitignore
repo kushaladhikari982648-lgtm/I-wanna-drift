@@ -1,0 +1,8 @@
+build/
+dist/
+.zig-cache/
+zig-out/
+*.keystore
+__pycache__/
+*.pyc
+.DS_Store

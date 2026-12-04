@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>I Wanna Drift — Low-Poly Mobile Drift Sim (Zig)</title>
+  <link rel="icon" type="image/png" href="logo.png" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0e16; font-family: system-ui, -apple-system, sans-serif; }
+    #gl { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    #hint {
+      position: fixed; bottom: 6px; left: 50%; transform: translateX(-50%);
+      padding: 4px 10px; border-radius: 6px;
+      background: rgba(8, 12, 20, 0.72); border: 1px solid rgba(20, 215, 245, 0.35);
+      color: #cbd5e1; font-size: 11px; letter-spacing: 0.4px; pointer-events: none;
+      white-space: nowrap; opacity: 0.85;
+    }
+    @media (pointer: coarse) { #hint { display: none; } }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <div id="hint">KBD: W/S Gas/Brake · A/D Steer · SPACE Handbrake · E/Q Manual Shift · M Auto/Man · V Wheel/Btns · C Cam · R Reset</div>
+  <script>
+  (() => {
+    const canvas = document.getElementById('gl');
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+    if (!gl) { document.body.innerHTML = '<p style="color:#fff;padding:24px">WebGL unavailable</p>'; return; }
+
+    let mem = null;
+    let wasm = null;
+    const decoder = new TextDecoder('utf-8');
+    const readStr = (ptr, len) => decoder.decode(new Uint8Array(mem.buffer, ptr, len));
+
+    // Handle tables for WebGL objects (1-based IDs matching OpenGL ES)
+    const programs = [null];
+    const buffers = [null];
+    const uniforms = [null];
+    const textures = [null];
+
+    const glEnv = {
+      viewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+      clearColor: (r, g, b, a) => gl.clearColor(r, g, b, a),
+      clear: (mask) => gl.clear(mask),
+      enable: (cap) => gl.enable(cap),
+      disable: (cap) => gl.disable(cap),
+      depthMask: (flag) => gl.depthMask(flag !== 0),
+      blendFunc: (s, d) => gl.blendFunc(s, d),
+      createProgramFromSrc: (vsPtr, vsLen, fsPtr, fsLen) => {
+        const vs = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(vs, readStr(vsPtr, vsLen));
+        gl.compileShader(vs);
+        if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) console.error('VS:', gl.getShaderInfoLog(vs));
+
+        const fs = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(fs, readStr(fsPtr, fsLen));
+        gl.compileShader(fs);
+        if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) console.error('FS:', gl.getShaderInfoLog(fs));
+
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) console.error('LINK:', gl.getProgramInfoLog(prog));
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        programs.push(prog);
+        return programs.length - 1;
+      },
+      useProgram: (id) => gl.useProgram(programs[id]),
+      getAttribLocation: (progId, ptr, len) => gl.getAttribLocation(programs[progId], readStr(ptr, len)),
+      getUniformLocation: (progId, ptr, len) => {
+        const loc = gl.getUniformLocation(programs[progId], readStr(ptr, len));
+        if (!loc) return -1;
+        uniforms.push(loc);
+        return uniforms.length - 1;
+      },
+      createBuffer: () => {
+        buffers.push(gl.createBuffer());
+        return buffers.length - 1;
+      },
+      bindBuffer: (target, id) => gl.bindBuffer(target, buffers[id]),
+      bufferData: (target, ptr, byteLen, usage) => {
+        gl.bufferData(target, new Uint8Array(mem.buffer, ptr, byteLen), usage);
+      },
+      enableVertexAttribArray: (loc) => gl.enableVertexAttribArray(loc),
+      disableVertexAttribArray: (loc) => gl.disableVertexAttribArray(loc),
+      vertexAttribPointer: (loc, size, type, norm, stride, offset) =>
+        gl.vertexAttribPointer(loc, size, type, norm !== 0, stride, offset),
+      uniformMatrix4fv: (locId, ptr) => {
+        if (locId >= 0) gl.uniformMatrix4fv(uniforms[locId], false, new Float32Array(mem.buffer, ptr, 16));
+      },
+      uniform2f: (locId, x, y) => { if (locId >= 0) gl.uniform2f(uniforms[locId], x, y); },
+      uniform3f: (locId, x, y, z) => { if (locId >= 0) gl.uniform3f(uniforms[locId], x, y, z); },
+      uniform4f: (locId, x, y, z, w) => { if (locId >= 0) gl.uniform4f(uniforms[locId], x, y, z, w); },
+      uniform1f: (locId, x) => { if (locId >= 0) gl.uniform1f(uniforms[locId], x); },
+      uniform1i: (locId, x) => { if (locId >= 0) gl.uniform1i(uniforms[locId], x); },
+      drawArrays: (mode, first, count) => gl.drawArrays(mode, first, count),
+      createTextureRGBA: (w, h, ptr, byteLen) => {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem.buffer, ptr, byteLen));
+        textures.push(tex);
+        return textures.length - 1;
+      },
+      bindTexture2D: (slot, id) => {
+        gl.activeTexture(gl.TEXTURE0 + slot);
+        gl.bindTexture(gl.TEXTURE_2D, textures[id]);
+      },
+    };
+
+    // Procedural Web Audio JDM Turbo Engine + Tire Screech Synth
+    let audioCtx = null, engOsc1 = null, engOsc2 = null, engGain = null, turboOsc = null, turboGain = null, screechGain = null, screechFilter = null;
+    function unlockAudio() {
+      if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+
+      // Engine dual sawtooth/triangle through warm lowpass
+      const engFilter = audioCtx.createBiquadFilter();
+      engFilter.type = 'lowpass';
+      engFilter.frequency.value = 520;
+      engGain = audioCtx.createGain();
+      engGain.gain.value = 0.0;
+
+      engOsc1 = audioCtx.createOscillator();
+      engOsc1.type = 'sawtooth';
+      engOsc1.frequency.value = 65;
+
+      engOsc2 = audioCtx.createOscillator();
+      engOsc2.type = 'triangle';
+      engOsc2.frequency.value = 130;
+
+      engOsc1.connect(engFilter);
+      engOsc2.connect(engFilter);
+      engFilter.connect(engGain);
+      engGain.connect(audioCtx.destination);
+      engOsc1.start();
+      engOsc2.start();
+
+      // Turbo spool whistle
+      turboOsc = audioCtx.createOscillator();
+      turboOsc.type = 'sine';
+      turboOsc.frequency.value = 1400;
+      turboGain = audioCtx.createGain();
+      turboGain.gain.value = 0.0;
+      turboOsc.connect(turboGain);
+      turboGain.connect(audioCtx.destination);
+      turboOsc.start();
+
+      // Tire screech bandpass noise
+      const nLen = audioCtx.sampleRate * 2;
+      const nBuf = audioCtx.createBuffer(1, nLen, audioCtx.sampleRate);
+      const data = nBuf.getChannelData(0);
+      for (let i = 0; i < nLen; i++) data[i] = Math.random() * 2 - 1;
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = nBuf;
+      noise.loop = true;
+
+      screechFilter = audioCtx.createBiquadFilter();
+      screechFilter.type = 'bandpass';
+      screechFilter.frequency.value = 1180;
+      screechFilter.Q.value = 6.5;
+
+      screechGain = audioCtx.createGain();
+      screechGain.gain.value = 0.0;
+      noise.connect(screechFilter);
+      screechFilter.connect(screechGain);
+      screechGain.connect(audioCtx.destination);
+      noise.start();
+    }
+
+    function updateAudio() {
+      if (!audioCtx || !wasm || audioCtx.state !== 'running') return;
+      const ptr = wasm.game_audio_ptr();
+      const p = new Float32Array(mem.buffer, ptr, 6);
+      const [rpmNorm, throttle, boost, screech, backfire, active] = p;
+      const t = audioCtx.currentTime;
+      if (active < 0.5) {
+        engGain.gain.setTargetAtTime(0.0, t, 0.08);
+        turboGain.gain.setTargetAtTime(0.0, t, 0.08);
+        screechGain.gain.setTargetAtTime(0.0, t, 0.08);
+        return;
+      }
+      const baseHz = 56 + rpmNorm * 195;
+      engOsc1.frequency.setTargetAtTime(baseHz, t, 0.02);
+      engOsc2.frequency.setTargetAtTime(baseHz * 2.01, t, 0.02);
+      engGain.gain.setTargetAtTime(0.055 + throttle * 0.045 + backfire * 0.05, t, 0.03);
+
+      turboOsc.frequency.setTargetAtTime(1250 + boost * 1650 + rpmNorm * 400, t, 0.04);
+      turboGain.gain.setTargetAtTime(boost * 0.018, t, 0.04);
+
+      screechFilter.frequency.setTargetAtTime(980 + screech * 440, t, 0.04);
+      screechGain.gain.setTargetAtTime(Math.max(0, screech - 0.18) * 0.085, t, 0.03);
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(320, Math.floor(window.innerWidth * dpr));
+      const h = Math.max(240, Math.floor(window.innerHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      if (wasm) wasm.game_resize(w, h);
+    }
+
+    function clientToCanvas(cx, cy) {
+      const rect = canvas.getBoundingClientRect();
+      return [
+        ((cx - rect.left) / rect.width) * canvas.width,
+        ((cy - rect.top) / rect.height) * canvas.height,
+      ];
+    }
+
+    // Multi-touch + Mouse pointer events -> Zig InputManager
+    let mouseDown = false;
+    canvas.addEventListener('mousedown', (e) => {
+      unlockAudio();
+      mouseDown = true;
+      const [x, y] = clientToCanvas(e.clientX, e.clientY);
+      if (wasm) wasm.game_touch_down(99, x, y);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!mouseDown || !wasm) return;
+      const [x, y] = clientToCanvas(e.clientX, e.clientY);
+      wasm.game_touch_move(99, x, y);
+    });
+    window.addEventListener('mouseup', () => {
+      if (!mouseDown) return;
+      mouseDown = false;
+      if (wasm) wasm.game_touch_up(99);
+    });
+
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      unlockAudio();
+      if (!wasm) return;
+      for (const t of e.changedTouches) {
+        const [x, y] = clientToCanvas(t.clientX, t.clientY);
+        wasm.game_touch_down(t.identifier, x, y);
+      }
+    }, { passive: false });
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      if (!wasm) return;
+      for (const t of e.changedTouches) {
+        const [x, y] = clientToCanvas(t.clientX, t.clientY);
+        wasm.game_touch_move(t.identifier, x, y);
+      }
+    }, { passive: false });
+    const endTouch = (e) => {
+      e.preventDefault();
+      if (!wasm) return;
+      for (const t of e.changedTouches) wasm.game_touch_up(t.identifier);
+    };
+    canvas.addEventListener('touchend', endTouch, { passive: false });
+    canvas.addEventListener('touchcancel', endTouch, { passive: false });
+
+    const keyMap = {
+      ArrowLeft: 1, KeyA: 1,
+      ArrowRight: 2, KeyD: 2,
+      ArrowUp: 3, KeyW: 3,
+      ArrowDown: 4, KeyS: 4,
+      Space: 5,
+      KeyE: 6, ShiftLeft: 6, ShiftRight: 6,
+      KeyQ: 7, ControlLeft: 7, ControlRight: 7,
+      KeyM: 8,
+      KeyV: 9,
+      KeyC: 10,
+      KeyR: 11,
+      Escape: 12, Enter: 12,
+    };
+    window.addEventListener('keydown', (e) => {
+      const code = keyMap[e.code];
+      if (!code) return;
+      e.preventDefault();
+      unlockAudio();
+      if (wasm && !e.repeat) wasm.game_key(code, 1);
+    });
+    window.addEventListener('keyup', (e) => {
+      const code = keyMap[e.code];
+      if (!code) return;
+      e.preventDefault();
+      if (wasm) wasm.game_key(code, 0);
+    });
+    window.addEventListener('resize', resize);
+
+    // Boot Zig WASM module
+    fetch('iwannadrift.wasm')
+      .then((r) => r.arrayBuffer())
+      .then((bytes) => WebAssembly.instantiate(bytes, { gl: glEnv }))
+      .then(({ instance }) => {
+        wasm = instance.exports;
+        mem = wasm.memory;
+        window.__driftWasm = wasm; // expose for automated telemetry inspection
+        resize();
+        wasm.game_init(canvas.width, canvas.height);
+
+        let last = performance.now();
+        function frame(now) {
+          const dt = Math.min((now - last) / 1000, 0.05);
+          last = now;
+          wasm.game_step_and_render(dt > 0 ? dt : 1 / 60);
+          updateAudio();
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      })
+      .catch((err) => {
+        console.error(err);
+        document.body.innerHTML = `<pre style="color:#f87171;padding:24px">${err}</pre>`;
+      });
+  })();
+  </script>
+</body>
+</html>
