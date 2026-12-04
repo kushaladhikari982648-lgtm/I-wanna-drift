@@ -48,26 +48,26 @@ jobs:
 
       - name: Build & verify multi-ABI Native Android APK (arm64-v8a, armeabi-v7a, x86_64)
         run: |
-          ZIG_CMD="python3 -m ziglang" APK_NAME="I-Wanna-Drift-v1.0.0.apk" bash android/build_apk.sh
+          ZIG_CMD="python3 -m ziglang" APK_NAME="I-Wanna-Drift-v1.0.2.apk" bash android/build_apk.sh
 
       - name: Upload CI build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: I-Wanna-Drift-ci-apk
-          path: dist/I-Wanna-Drift-v1.0.0.apk
+          name: I-Wanna-Drift-v1.0.2-apk
+          path: dist/I-Wanna-Drift-v1.0.2.apk
 
       - name: Publish signed APK to GitHub Release (manual opt-in only)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.1.0"
-          APK="dist/I-Wanna-Drift-v1.0.0.apk"
+          TAG="v1.0.2"
+          APK="dist/I-Wanna-Drift-v1.0.2.apk"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber
           else
             gh release create "${TAG}" "${APK}" \
               --target "${GITHUB_SHA}" \
               --title "I Wanna Drift ${TAG} (Android APK)" \
-              --notes "Mount Haruna Touge + Z-fighting anti-flicker rendering overhaul."
+              --notes "Mount Haruna Touge (Downhill/Uphill), Z-fighting anti-flicker fix, Settings menu (Steering Sensitivity & Camera FOV sliders), and smoother sculpted 3D graphics."
           fi
