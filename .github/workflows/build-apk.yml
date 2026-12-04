@@ -48,31 +48,32 @@ jobs:
 
       - name: Build & verify multi-ABI Native Android APK (arm64-v8a, armeabi-v7a, x86_64)
         run: |
-          ZIG_CMD="python3 -m ziglang" APK_NAME="I-Wanna-Drift-v1.0.2.apk" bash android/build_apk.sh
+          ZIG_CMD="python3 -m ziglang" APK_NAME="I-Wanna-Drift-v1.0.3.apk" bash android/build_apk.sh
 
       - name: Upload CI build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: I-Wanna-Drift-v1.0.2-apk
-          path: dist/I-Wanna-Drift-v1.0.2.apk
+          name: I-Wanna-Drift-v1.0.3-apk
+          path: dist/I-Wanna-Drift-v1.0.3.apk
 
       - name: Publish signed APK to GitHub Release (explicit opt-in only)
         if: (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || contains(github.event.head_commit.message, '[release-apk]')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.0.2"
-          APK="dist/I-Wanna-Drift-v1.0.2.apk"
+          TAG="v1.0.3"
+          APK="dist/I-Wanna-Drift-v1.0.3.apk"
           cat <<'EOF' > /tmp/release-notes.md
-          ## What's New in v1.0.2
+          ## What's New in v1.0.3
 
-          - **Mount Haruna Touge (Gunma Pass)**: Full 4-section mountain pass with **Downhill** & **Uphill** modes, 3 red checkpoints, 5 consecutive hairpins, summit iron water tower, concrete inside drainage gutters (+12% gutter technique grip bonus), elevation grade gravity, and a live vector mini-map.
-          - **Zero-Flicker 3D Rendering Overhaul**: Eliminated road/car/gantry Z-fighting with contiguous side-by-side road strips, `highp` vertex precision, `EGL_DEPTH_SIZE 24` preference, `near=0.70`, and hardware `glPolygonOffset` on tire skidmarks.
-          - **In-Game Settings Menu**: Accessible from both Garage (`SETTINGS`) and Driving HUD (`SET`) with live draggable **Steering Sensitivity (`0.40x`–`2.00x`)** and **Camera FOV (`45°`–`85°`)** sliders, plus quick Auto/Manual gear and Wheel/Buttons steering toggles.
-          - **Smoother Sculpted 3D Visuals**: Multi-station smooth curved bodywork with interpolated vertex normals on both **Kuroda S15 Vipera** and **Kuroda S13 Kaze**, curved widebody overfender arches, 20-segment deep-dish JDM wheels with inner brake rotors, round exhaust cannons, rounded smoke clouds & mountain trees, and glossy stylized cel-specular highlights.
+          - **Major Drift Physics Overhaul**: Balanced grip chassis so normal cornering stays planted — you now initiate real drifts via **trail-braking (Brake + Steer)**, **Handbrake (`E-BRK`)**, **shift-lock downshifts**, or high-torque low-gear breakaway, then modulate your angle cleanly with throttle & counter-steer!
+          - **Real Mechanical Gear Speed Limits & Powerbands**: Every gear now enforces its true redline speed cap (e.g. S15 Vipera: 1st ~65 km/h, 2nd ~103 km/h, 3rd ~149 km/h, 4th ~193 km/h, 5th ~240 km/h, 6th ~265+ km/h) with crisp rev-limiter fuel-cut bounces, real low-RPM bog if you're in too high a gear, and engine compression braking on aggressive downshifts.
+          - **Faster Stage-2 Speed & Acceleration**: Upgraded powerbands (420 HP S15 Vipera / 375 HP S13 Kaze), sharper launch hookup, and reduced mid-drift speed scrub so slides carry exciting momentum through Mount Haruna's hairpins.
+          - **Interactive Control Layout Editor**: Open **Settings → `EDIT CONTROLS LAYOUT`** to freely drag **every control** (Steering Wheel, `<` / `>` Buttons, `GAS`, `BRK`, `E-BRK`, `+ UP`, `- DN`) anywhere on screen and resize each button (`SIZE -` / `SIZE +` from `0.65x` to `1.50x`).
+          - **Persistent Signing Key for Seamless Future Updates**: Signed with a persistent release certificate so every future release after `v1.0.3` (`v1.0.4`, `v1.0.5`, ...) installs directly as an in-place update without uninstalling!
 
-          ### Install
-          Download `I-Wanna-Drift-v1.0.2.apk` (signed multi-ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64`, Android 5.0+ / API 21+) and install on your Android device.
+          ### Install Note
+          If upgrading from `v1.0.0` or `v1.0.2` (which used one-time temporary CI keys), uninstall the old build once before installing `v1.0.3`. **Starting from `v1.0.3`, all future updates will install directly over your existing app without uninstalling!**
           EOF
           sed -i 's/^          //' /tmp/release-notes.md
           if gh release view "${TAG}" >/dev/null 2>&1; then

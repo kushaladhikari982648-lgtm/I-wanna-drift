@@ -107,9 +107,13 @@ echo "--- Zipaligning APK ---"
   "${BUILD_DIR}/aligned.apk"
 
 # 6. Sign APK (APK Signature Scheme v1 + v2 + v3 for Android 5..15!)
-KEYSTORE="${KEYSTORE_PATH:-${BUILD_DIR}/release.keystore}"
+# Uses the persistent repo signing keystore so future APK updates install in-place without uninstalling!
+KEYSTORE="${KEYSTORE_PATH:-${ROOT_DIR}/android/iwannadrift-release.p12}"
+KS_TYPE="PKCS12"
 if [[ ! -f "${KEYSTORE}" ]]; then
-  echo "--- Generating release signing keystore ---"
+  echo "--- Generating fallback signing keystore ---"
+  KEYSTORE="${BUILD_DIR}/release.keystore"
+  KS_TYPE="JKS"
   keytool -genkeypair -v \
     -keystore "${KEYSTORE}" \
     -alias iwannadrift \
@@ -118,17 +122,18 @@ if [[ ! -f "${KEYSTORE}" ]]; then
     -dname "CN=I Wanna Drift, OU=Games, O=I-Wanna-Drift, L=Tokyo, C=JP"
 fi
 
-echo "--- Signing APK with apksigner ---"
+echo "--- Signing APK with apksigner (keystore: ${KEYSTORE}) ---"
 "${BUILD_TOOLS_DIR}/apksigner" sign \
   --ks "${KEYSTORE}" \
+  --ks-type "${KS_TYPE}" \
   --ks-key-alias iwannadrift \
   --ks-pass pass:iwannadrift123 \
   --key-pass pass:iwannadrift123 \
   --out "${OUT_DIR}/${APK_NAME}" \
   "${BUILD_DIR}/aligned.apk"
 
-echo "--- Verifying APK signature ---"
-"${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_DIR}/${APK_NAME}"
+echo "--- Verifying APK signature & certificate fingerprint ---"
+"${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${OUT_DIR}/${APK_NAME}"
 
 echo "=== SUCCESS! Built & signed APK: ==="
 ls -lh "${OUT_DIR}/${APK_NAME}"
